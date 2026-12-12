@@ -496,7 +496,8 @@ function vObj(){
   </div><p><label><input id="strength" type="checkbox" ${P.strength?'checked':''}>Inclure le renforcement musculaire dans mes heures</label></p>
   <button class="main" data-act="make">${S.plan?'Recalculer mon plan':'Calculer mon plan'}</button></div>
   <p class="mute">Douleur à la poitrine, malaise, maladie cardiaque, grossesse ou blessure en cours : vois un médecin avant de commencer. Cette application ne remplace ni un médecin ni un entraîneur.</p>
-  <button data-act="demo">${demo?'Quitter l’exemple':'Voir un exemple'}</button>`;
+  <button data-act="demo">${demo?'Quitter l’exemple':'Voir un exemple'}</button>
+  <p class="mute">Version 4</p>`;
 }
 
 function verdict(f){
@@ -635,4 +636,4 @@ if(S.plan&&S.plan.v!==E.VERSION&&S.plan.raceDate>TODAY){ if(regenerate()) msg=''
 render();
 })();
 </script>
-<script>if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js')</script></body></html>
+<script>if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js',{updateViaCache:'none'})</script></body></html>
