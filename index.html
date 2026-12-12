@@ -1,5 +1,5 @@
 <!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><link rel="manifest" href="manifest.webmanifest"><meta name="theme-color" content="#1553c7"><link rel="apple-touch-icon" href="icon-192.png"><meta name="apple-mobile-web-app-capable" content="yes"><style>:root{padding:env(safe-area-inset-top,0px) 0 0}</style><title>Foulée, plan de course</title>
-<meta name="claude:search" content="Application de course à pied en français : plan d'entraînement et suivi. On saisit ses courses récentes, son objectif, la date limite et ses heures par semaine, l'application calcule allures, prédictions et séances. Coach running, plan marathon, semi, 10 km, 5 km.">
+<meta name="claude:search" content="Application de course à pied en français : plan d'entraînement, enregistrement GPS des sorties et suivi. On saisit ses courses récentes, son objectif, la date limite et ses heures par semaine, l'application calcule allures, prédictions et séances. Coach running, plan marathon, semi, 10 km, 5 km.">
 <meta name="claude:viewport-fit-sides" content="cover">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600&family=Barlow+Condensed:wght@600;700&display=swap">
 <style>
@@ -24,7 +24,8 @@ button.main{background:var(--accent);color:var(--on);width:100%;margin-top:12px}
 button.small{padding:5px 10px;font-size:.85rem}
 :focus-visible{outline:3px solid var(--hot);outline-offset:2px}
 nav{position:fixed;left:0;right:0;bottom:0;display:flex;background:var(--card);border-top:1px solid var(--line);padding-bottom:env(safe-area-inset-bottom,0px);z-index:5}
-nav button{flex:1;border:0;border-top:3px solid transparent;border-radius:0;color:var(--mute);padding:12px 2px;font-size:.9rem}
+nav button{flex:1;min-width:0;border:0;border-top:3px solid transparent;border-radius:0;color:var(--mute);padding:12px 0;font-size:.82rem}
+.trio{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;text-align:center;font-size:.8rem;color:var(--mute)}.trio>*{min-width:0}.trio b{display:block;font:700 2rem/1.1 var(--disp);color:var(--fg);font-variant-numeric:tabular-nums}
 nav button[aria-current=page]{color:var(--fg);border-top-color:var(--accent)}
 .bib{background:var(--accent);color:var(--on);border-radius:6px;padding:14px 16px;margin:12px 0}
 .bib b{display:block;font:700 2.6rem/1 var(--disp);font-variant-numeric:tabular-nums}
@@ -301,7 +302,7 @@ if(typeof module!=='undefined') module.exports=E;
 (()=>{
 const KEY='foulee-v1', $=id=>document.getElementById(id);
 const now=new Date(), TODAY=new Date(now-now.getTimezoneOffset()*60000).toISOString().slice(0,10);
-const blank=()=>({P:{goalKm:10,goalS:null,raceDate:'',hours:4,days:3,longDay:6,curKm:15,curLong:7,age:null,hrmax:null,strength:true},races:[],log:{},plan:null});
+const blank=()=>({P:{goalKm:10,goalS:null,raceDate:'',hours:4,days:3,longDay:6,curKm:15,curLong:7,age:null,hrmax:null,strength:true},races:[],log:{},runs:[],plan:null});
 let S=blank(), tab='obj', wk=0, demo=false, open=null, msg='', stored=true;
 try{const x=JSON.parse(localStorage.getItem(KEY)); if(x&&x.P) S={...blank(),...x};}catch(e){stored=false}
 if(S.plan) tab='plan';
@@ -315,6 +316,135 @@ const DIST=[[5,'5 km'],[10,'10 km'],[21.0975,'Semi-marathon'],[42.195,'Marathon'
 const DAYS=['Lundi','Mardi','Mercredi','Jeudi','Vendredi','Samedi','Dimanche'];
 const opt=(list,v)=>list.map(([k,l])=>`<option value="${k}" ${+k===+v?'selected':''}>${l}</option>`).join('');
 const num=(id,label,v,extra='')=>`<label>${label}<input id="${id}" type="number" inputmode="decimal" value="${v??''}" ${extra}></label>`;
+
+/* Enregistrement d'une sortie : GPS, chrono, import GPX */
+const RKEY='foulee-rec';
+let R=null, watchId=null, wake=null, gpsMsg='', saveTick=0;
+const newRec=()=>({state:'run',t0:Date.now(),acc:0,start:Date.now(),m:0,pts:[],last:null,recent:[],gaps:0,fix:false});
+try{const x=JSON.parse(localStorage.getItem(RKEY)); if(x&&x.state){R=x; if(R.state==='run'){R.acc+=Math.max(0,(R.at||R.t0)-R.t0);R.state='pause';R.last=null;}}}catch(e){}
+const keep=()=>{if(R)R.at=Date.now(); try{R?localStorage.setItem(RKEY,JSON.stringify(R)):localStorage.removeItem(RKEY)}catch(e){}};
+const elapsed=()=>!R?0:(R.acc+(R.state==='run'?Date.now()-R.t0:0))/1000;
+function meters(a,b){const r=Math.PI/180,x=(b[1]-a[1])*r*Math.cos((a[0]+b[0])/2*r),y=(b[0]-a[0])*r;return Math.hypot(x,y)*6371000}
+function onPos(p){
+  if(!R||R.state!=='run')return;
+  const c=p.coords, pt=[c.latitude,c.longitude], t=p.timestamp;
+  if(c.accuracy>30){gpsMsg=`Signal GPS faible (précision ${Math.round(c.accuracy)} m).`;paint();return}
+  gpsMsg=''; R.fix=true;
+  if(!R.last){R.last={pt,t};R.pts.push([...pt,1]);paint();return}
+  const d=meters(R.last.pt,pt), dt=(t-R.last.t)/1000;
+  if(dt<=0||d<5)return;
+  if(d/dt>8){R.bad=(R.bad||0)+1; if(R.bad>3){R.last={pt,t};R.bad=0} return}
+  R.bad=0; if(dt>20)R.gaps++;
+  R.m+=d; R.last={pt,t}; R.pts.push([...pt,0]);
+  R.recent.push([t,R.m]); while(R.recent.length>2&&t-R.recent[0][0]>30000)R.recent.shift();
+  if(Date.now()-saveTick>5000){saveTick=Date.now();keep()}
+  paint();
+}
+function onErr(e){
+  gpsMsg = e.code===1 ? 'La localisation est bloquée. Dans Claude c’est normal : utilise la version installée pour le GPS. Ailleurs, autorise la position dans les réglages du navigateur. Le chrono continue.'
+    : 'Position introuvable pour l’instant. Mets-toi dehors, à ciel ouvert.'; paint();
+}
+async function awake(){try{wake=await navigator.wakeLock.request('screen')}catch(e){}}
+function startGps(){
+  stopGps(); gpsMsg='Recherche du signal GPS…';
+  if(!navigator.geolocation){gpsMsg='Ce navigateur n’a pas de GPS. Le chrono continue.';return}
+  watchId=navigator.geolocation.watchPosition(onPos,onErr,{enableHighAccuracy:true,maximumAge:0,timeout:20000}); awake();
+}
+function stopGps(){if(watchId!=null){navigator.geolocation.clearWatch(watchId);watchId=null} if(wake){wake.release().catch(()=>{});wake=null}}
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&R&&R.state==='run')awake(); keep()});
+
+const paceTxt=(m,s)=>m>=50&&s>0?E.fmtP(s/(m/1000)):'–';
+function nowPace(){const a=R&&R.recent; if(!a||a.length<2||R.state!=='run'||Date.now()-a[a.length-1][0]>15000)return'–'; const d=a[a.length-1][1]-a[0][1]; return d>20?E.fmtP((a[a.length-1][0]-a[0][0])/1000/(d/1000)):'–'}
+function route(pts){
+  if(!pts||pts.length<2)return'';
+  const k=Math.cos(pts[0][0]*Math.PI/180), xs=pts.map(p=>p[1]*k), ys=pts.map(p=>-p[0]);
+  const x0=Math.min(...xs),y0=Math.min(...ys),w=Math.max(...xs)-x0,h=Math.max(...ys)-y0,s=280/Math.max(w,h,1e-6);
+  const d=pts.map((p,i)=>`${i&&!p[2]?'L':'M'}${(20+(xs[i]-x0)*s+(280-w*s)/2).toFixed(1)} ${(20+(ys[i]-y0)*s).toFixed(1)}`).join('');
+  return `<svg viewBox="0 0 320 ${Math.round(h*s+40)}" role="img" aria-label="Tracé du parcours" style="max-height:220px"><path d="${d}" style="fill:none;stroke:var(--accent);stroke-width:3;stroke-linejoin:round;stroke-linecap:round"/></svg>`;
+}
+const thin=(pts,n=300)=>{const step=Math.max(1,Math.ceil(pts.length/n));return pts.filter((p,i)=>p[2]||i%step===0||i===pts.length-1).map(p=>[+p[0].toFixed(5),+p[1].toFixed(5),p[2]?1:0])};
+const clock=s=>{s=Math.floor(s);return `${Math.floor(s/3600)}:${String(Math.floor(s%3600/60)).padStart(2,'0')}:${String(s%60).padStart(2,'0')}`};
+function paint(){
+  if(!$('r-time'))return;
+  $('r-time').textContent=clock(elapsed()); $('r-km').textContent=(R.m/1000).toFixed(2).replace('.',',');
+  $('r-now').textContent=nowPace(); $('r-avg').textContent=paceTxt(R.m,elapsed()); $('r-msg').textContent=gpsMsg;
+  $('r-map').innerHTML=route(thin(R.pts));
+}
+setInterval(()=>{if(R&&R.state==='run'){paint(); if(Date.now()-saveTick>5000){saveTick=Date.now();keep()}}},1000);
+addEventListener('pagehide',keep);
+
+function parseGpx(text){
+  const doc=new DOMParser().parseFromString(text,'application/xml');
+  let m=0,s=0,first=null; const pts=[];
+  doc.querySelectorAll('trkseg').forEach(seg=>{let a=null;
+    seg.querySelectorAll('trkpt').forEach(n=>{
+      const pt=[+n.getAttribute('lat'),+n.getAttribute('lon')], t=Date.parse(n.querySelector('time')?.textContent);
+      if(!isFinite(pt[0])||!isFinite(pt[1])||isNaN(t))return;
+      if(first==null)first=t;
+      if(!a){a={pt,t};pts.push([...pt,1]);return}
+      const d=meters(a.pt,pt), dt=(t-a.t)/1000; if(dt<=0||d<3)return;
+      if(d/dt<=8){ if(d/dt>=0.5){m+=d;s+=dt;} pts.push([...pt,0]); }
+      a={pt,t};
+    });
+  });
+  return m>=100&&s>0 ? {km:m/1000,s,start:first,pts:thin(pts)} : null;
+}
+const localDay=t=>new Date(t-new Date(t).getTimezoneOffset()*60000).toISOString().slice(0,10);
+
+function addRun(run,{rpe,pain,race,merge}){
+  const date=localDay(run.start), old=S.log[date], min=Math.max(1,Math.round(run.s/60)), add=merge&&old&&!old.skipped;
+  S.log[date]={km:Math.round(((add?old.km:0)+run.km)*100)/100, min:(add?old.min:0)+min, rpe:add?Math.max(old.rpe,rpe):rpe, pain:pain||!!(add&&old.pain)};
+  S.runs.push({id:run.start,date,km:Math.round(run.km*100)/100,s:Math.round(run.s),pts:run.pts});
+  S.runs=S.runs.sort((a,b)=>b.id-a.id).slice(0,60);
+  const spk=run.s/run.km;
+  if(race&&run.km>=1.5&&spk>150&&spk<900) S.races.push({km:Math.round(run.km*1000)/1000,s:Math.round(run.s),date,allOut:true});
+}
+function dropRun(i){
+  const x=S.runs.splice(i,1)[0], e=x&&S.log[x.date]; if(!e||e.skipped)return;
+  e.km=Math.round((e.km-x.km)*100)/100; e.min-=Math.max(1,Math.round(x.s/60));
+  if(e.km<=0.05||e.min<=0)delete S.log[x.date];
+}
+
+function vRec(){
+  if(demo)return `<h1>Enregistrer</h1><div class="card"><p>Quitte l’exemple pour enregistrer tes sorties.</p><button data-act="demo">Quitter l’exemple</button></div>`;
+  let top;
+  if(!R) top=`<div class="card"><p>Lance avant de partir. Garde l’écran allumé et l’application affichée : le GPS s’arrête si l’écran se verrouille.</p><button class="main" data-rec="start">Démarrer</button></div>`;
+  else {
+    const stats=`<div class="bib">Temps<b id="r-time">${clock(elapsed())}</b></div>
+    <div class="trio"><div>Distance (km)<b id="r-km">${(R.m/1000).toFixed(2).replace('.',',')}</b></div><div>Allure actuelle<b id="r-now">${nowPace()}</b></div><div>Allure moyenne<b id="r-avg">${paceTxt(R.m,elapsed())}</b></div></div>
+    <p class="mute" id="r-msg" role="status">${esc(gpsMsg)}</p><div id="r-map">${route(thin(R.pts))}</div>`;
+    top = R.state!=='done' ? `${stats}<div class="grid">${R.state==='run'?'<button class="main" data-rec="pause">Pause</button>':'<button class="main" data-rec="resume">Reprendre</button>'}<button class="main" data-rec="stop">Terminer</button></div>`
+    : `${stats}<div class="card">${R.gaps?`<p class="mute">Le signal a été coupé ${R.gaps} fois : la distance est peut-être sous-estimée, vérifie-la.</p>`:''}
+    <div class="grid">${num('r-dist','Distance (km)',R.m?(R.m/1000).toFixed(2):'','step="0.01"')}${num('r-rpe','Effort ressenti (1 à 10)','','min="1" max="10"')}</div>
+    <p><label><input id="r-pain" type="checkbox">Douleur pendant ou après</label></p><p><label><input id="r-race" type="checkbox">Couru à fond (compte comme chrono de référence)</label></p>
+    ${S.log[localDay(R.start)]&&!S.log[localDay(R.start)].skipped?'<p><label><input id="r-merge" type="checkbox" checked>Ajouter à la sortie déjà notée ce jour (sinon la remplacer)</label></p>':''}
+    <button class="main" data-rec="save">Enregistrer la sortie</button><p><button class="small" data-rec="trash">${open==='trash'?'Confirmer la suppression':'Supprimer sans enregistrer'}</button> <button class="small" data-rec="resume">Reprendre</button></p></div>`;
+  }
+  return `<h1>Enregistrer</h1>${msg?`<div class="card warn" role="alert">${esc(msg)}</div>`:''}${top}
+  <h2>Importer une sortie</h2><div class="card"><label>Fichier GPX d’une montre ou d’une autre application<input id="gpx" type="file" accept=".gpx,application/gpx+xml,text/xml"></label></div>
+  <h2>Mes parcours</h2>${S.runs.length?S.runs.map((x,i)=>`<div class="card"><div class="row"><h3>${fr(x.date,{weekday:'short',day:'numeric',month:'long'})}</h3><button class="small" data-rundel="${i}">${open==='run'+i?'Confirmer':'Supprimer'}</button></div><p class="num">${x.km.toFixed(2).replace('.',',')} km, ${showT(x.s)}, ${E.fmtP(x.s/x.km)} /km</p>${route(x.pts)}</div>`).join(''):'<div class="card"><p class="mute">Tes parcours enregistrés apparaîtront ici.</p></div>'}`;
+}
+function recClick(d){
+  const a=d.rec;
+  if(a==='start'){R=newRec();msg='';startGps()}
+  else if(a==='pause'){R.acc+=Date.now()-R.t0;R.state='pause';R.last=null;R.recent=[];stopGps();gpsMsg='En pause.'}
+  else if(a==='resume'){R.t0=Date.now();R.state='run';R.last=null;R.recent=[];open=null;startGps()}
+  else if(a==='stop'){if(R.state==='run')R.acc+=Date.now()-R.t0;R.state='done';stopGps();gpsMsg=''}
+  else if(a==='trash'){if(open==='trash'){R=null;open=null}else open='trash'}
+  else if(a==='save'){const km=+$('r-dist').value, s=elapsed(), spk=s/km;
+    if(!(km>0&&km<300&&s>=30&&spk>150&&spk<1800)){msg='Vérifie la distance : elle ne correspond pas à la durée.';return}
+    addRun({km,s,start:R.start,pts:thin(R.pts)},{rpe:Math.min(10,Math.max(1,+$('r-rpe').value||5)),pain:$('r-pain').checked,race:$('r-race').checked,merge:$('r-merge')?.checked});
+    R=null;msg='';open=null}
+  keep();
+}
+document.addEventListener('change',ev=>{
+  if(ev.target.id!=='gpx')return; const f=ev.target.files[0]; if(!f)return;
+  f.text().then(t=>{const run=f.size<15e6&&parseGpx(t);
+    if(!run)msg='Ce fichier ne contient pas de parcours horodaté exploitable.';
+    else if(S.runs.some(x=>x.id===run.start))msg='Cette sortie est déjà importée.';
+    else{const date=localDay(run.start);addRun(run,{rpe:5,pain:false,race:false,merge:S.runs.some(x=>x.date===date)});msg='Sortie importée. Tu peux ajuster l’effort ressenti dans l’onglet Plan.';save()}
+    render();});
+});
 
 function regenerate(){
   const r=E.generate(S.P,S.races,S.log,TODAY); if(r.error){msg=r.error;return false}
@@ -435,8 +565,8 @@ function vSci(){
 }
 
 function render(){
-  $('app').innerHTML=(demo?'<div class="card warn">Exemple fictif, rien n’est enregistré. <button class="small" data-act="demo">Quitter</button></div>':'')+({obj:vObj,plan:vPlan,track:vTrack,sci:vSci})[tab]();
-  $('nav').innerHTML=[['obj','Objectif'],['plan','Plan'],['track','Suivi'],['sci','Calculs']].map(([k,l])=>`<button data-tab="${k}" ${tab===k?'aria-current="page"':''}>${l}</button>`).join('');
+  $('app').innerHTML=(demo?'<div class="card warn">Exemple fictif, rien n’est enregistré. <button class="small" data-act="demo">Quitter</button></div>':'')+({obj:vObj,plan:vPlan,rec:vRec,track:vTrack,sci:vSci})[tab]();
+  $('nav').innerHTML=[['obj','Objectif'],['plan','Plan'],['rec','Enregistrer'],['track','Suivi'],['sci','Calculs']].map(([k,l])=>`<button data-tab="${k}" ${tab===k?'aria-current="page"':''}>${l}</button>`).join('');
 }
 function readForm(){
   if(!$('gd'))return;
@@ -448,7 +578,9 @@ let real=null;
 document.addEventListener('click',ev=>{
   const b=ev.target.closest('button'); if(!b)return; const d=b.dataset;
   readForm();
-  if(d.tab){tab=d.tab;open=null;msg='';scrollTo(0,0)}
+  if(d.rec){recClick(d);save();render();return}
+  if(d.rundel!=null){const k='run'+d.rundel; if(open===k){dropRun(+d.rundel);open=null}else open=k; save();render();return}
+  if(d.tab){tab=d.tab;open=null;msg='';gpsMsg=R&&R.state==='run'?gpsMsg:'';scrollTo(0,0)}
   else if(d.del!=null){S.races.splice(+d.del,1)}
   else if(d.wk){wk+=+d.wk;open=null}
   else if(d.log){open={date:d.log}}
@@ -475,8 +607,9 @@ document.addEventListener('click',ev=>{
       if(!/^(\d{4}-\d\d-\d\d)?$/.test(P.raceDate))throw 0;
       S={...blank(),P,races:x.races.map(r=>({date:r.date,km:+r.km,s:+r.s,allOut:r.allOut!==false})),log:{}};
       for(const [k,e] of Object.entries(x.log))S.log[k]={km:+e.km||0,min:+e.min||0,rpe:+e.rpe||0,pain:!!e.pain,skipped:!!e.skipped};
+      S.runs=(Array.isArray(x.runs)?x.runs:[]).filter(u=>/^\d{4}-\d\d-\d\d$/.test(u.date)&&u.km>0&&u.s>0).map(u=>({id:+u.id||0,date:u.date,km:+u.km,s:+u.s,pts:(Array.isArray(u.pts)?u.pts:[]).map(p=>[+p[0]||0,+p[1]||0,p[2]?1:0])}));
       if(x.plan&&P.raceDate)regenerate();tab=S.plan?'plan':'obj'}catch(e){$('bkm').textContent='Ce texte n’est pas une sauvegarde valide.';return}}
-  else if(d.act==='wipe'){if(open==='wipe'){S=blank();open=null;tab='obj'}else open='wipe'}
+  else if(d.act==='wipe'){if(open==='wipe'){stopGps();R=null;keep();S=blank();open=null;tab='obj'}else open='wipe'}
   save();render();
 });
 function alertMsg(b,t){let p=b.parentElement.querySelector('.err');if(!p){p=document.createElement('span');p.className='err';p.setAttribute('role','alert');b.parentElement.append(p)}p.textContent=t}
