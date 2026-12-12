@@ -53,6 +53,8 @@ const diffD = (a,b) => Math.round((toD(b)-toD(a))/DAY);
 const monday = s => addD(s, -((new Date(toD(s)).getUTCDay()+6)%7));
 const clamp = (x,a,b) => Math.min(b, Math.max(a,x));
 const floorH = x => Math.floor(x*2)/2;
+const floor1 = x => Math.floor(x*10+1e-9)/10;   // sortie longue : au dixième, sinon +10 % est perdu à l'arrondi
+const VERSION = 2;
 
 /* Daniels-Gilbert. distance km, temps s */
 const vo2 = v => -4.60 + 0.182258*v + 0.000104*v*v;            // v en m/min
@@ -154,7 +156,8 @@ function actuals(log,today){
   const mon=monday(today); let km=0, wk=new Set();
   past.forEach(([d,e])=>{ if(d<mon && diffD(d,mon)<=21){ km+=+e.km; wk.add(monday(d)); } });
   const pain = Object.entries(log||{}).some(([d,e])=>e.pain && d<=today && diffD(d,today)<=10);
-  return {longest, weekKm: wk.size>=2 ? km/3 : null, pain};
+  const full = Object.keys(log||{}).some(d=>diffD(d,today)>=28);   // suivi assez long pour faire foi
+  return {longest, weekKm: full && wk.size>=2 ? km/3 : null, pain, full};
 }
 
 function generate(P,races,log,today){
@@ -164,7 +167,7 @@ function generate(P,races,log,today){
   if(nWeeks>52) return {error:'Choisis une date à moins d’un an.'};
   const warnings=[];
   const act = actuals(log,today);
-  const curKm = act.weekKm ?? P.curKm, curLong = Math.max(3, act.longest ?? P.curLong);
+  const curKm = act.weekKm ?? P.curKm, curLong = Math.max(3, act.full && act.longest ? act.longest : Math.max(P.curLong, act.longest||0));
   const pc = paces(vd);
   const fz = feasibility(P,races,today);
   const easyP = (pc.E[0]+pc.E[1])/2;
@@ -173,7 +176,8 @@ function generate(P,races,log,today){
   const runMin = P.hours*60 - strengthMin;
   const kmByTime = runMin / (easyP*0.97/60);
   const days = clamp(P.days,2,6);
-  let peak = Math.min(kmByTime, Math.max(curKm*1.1, Math.min(PEAK(P.goalKm), Math.max(curKm*1.8, curKm+15))));
+  const [mult,add] = P.goalKm>30 ? [4,45] : P.goalKm>15 ? [2.5,28] : [1.8,15];
+  let peak = Math.min(kmByTime, Math.max(curKm*1.1, Math.min(PEAK(P.goalKm), Math.max(curKm*mult, curKm+add))));
   if(curKm>kmByTime*1.05) warnings.push('Ton temps disponible est inférieur à ton volume actuel : le plan réduit le kilométrage.');
   if(P.goalKm>30 && peak<45) warnings.push('Marathon avec moins de 45 km par semaine : vise plutôt de finir, ou augmente tes heures.');
   if(P.goalKm>30 && nWeeks<12) warnings.push('Moins de 12 semaines pour un marathon : préparation courte, risque élevé.');
@@ -202,12 +206,12 @@ function generate(P,races,log,today){
 
     /* sortie longue : jamais > +10 % de la plus longue des 30 derniers jours (Frandsen 2025) */
     const ref = Math.max(...hist.slice(-4));
-    const share = P.goalKm>30 ? 0.45 : days>=4 ? 0.36 : days===3 ? 0.45 : 0.55;
-    const timeCap = (P.goalKm>30?180:150)*60/pc.E[1];
-    let L = Math.min(ref*1.10, Math.max(v*share, 3), LONGCAP(P.goalKm), timeCap, runMin*0.65*60/easyP);
+    const share = P.goalKm>30 ? (days>=4 ? 0.5 : 0.6) : days>=4 ? 0.36 : days===3 ? 0.45 : 0.55;
+    const timeCap = (P.goalKm>30?180:150)*60/easyP;
+    let L = Math.min(ref*1.10, Math.max(v*share, 3), LONGCAP(P.goalKm), timeCap, runMin*(P.goalKm>30?0.7:0.65)*60/easyP);
     if(recov) L = Math.min(L, lastBuildLong*0.75);
     if(isTaper) L = Math.min(L, lastBuildLong*[0.75,0.6,0.45].slice(-taper.length)[tIdx]);
-    L = Math.max(2, floorH(L));
+    L = Math.max(2, floor1(L));
 
     const prog = nBuild>1 ? clamp(i/(nBuild-1),0,1) : 1;
     goalPace = fz.pred.s/P.goalKm + (endPace - fz.pred.s/P.goalKm)*prog;
@@ -267,7 +271,18 @@ function generate(P,races,log,today){
     const lk = Math.max(0,...sessions.map(s=>s.km));
     hist.push(lk||ref); if(!recov && !isTaper) lastBuildLong=L;
   }
-  return {made:today, vdot:vd, paces:pc, weeks, warnings, raceDate:P.raceDate, goalKm:P.goalKm};
+  /* la préparation mène-t-elle assez loin ? repères d'entraîneur */
+  const maxLong = Math.max(0,...weeks.flatMap(w=>w.sessions.filter(s=>s.type==='L').map(s=>s.km)));
+  const target = Math.floor(Math.min(P.goalKm>30 ? 28 : P.goalKm>15 ? 16 : P.goalKm>7 ? 9 : 5, (P.goalKm>30?180:150)*60/easyP));
+  if(maxLong < target*0.92 && nWeeks>1){
+    const need = Math.ceil(Math.max(0,Math.log(target/curLong)/Math.log(1.1))*4/3) + TAPER(P.goalKm).length + 1;
+    const hNeed = Math.ceil(((target*easyP/60)/(P.goalKm>30?0.7:0.65) + (P.strength?60:0))/60*2)/2;
+    const why=[];
+    if(nWeeks<need) why.push(`il faut environ ${need} semaines en partant de ${String(floor1(curLong)).replace('.',',')} km, soit une course à partir du ${new Date(toD(addD(monday(today),(need-1)*7+6))).toLocaleDateString('fr-FR',{timeZone:'UTC',day:'numeric',month:'long',year:'numeric'})}`);
+    if(P.hours<hNeed) why.push(`il faut environ ${String(hNeed).replace('.',',')} h par semaine`);
+    warnings.unshift(`Préparation insuffisante : la sortie la plus longue du plan atteint ${String(maxLong).replace('.',',')} km, alors qu’il en faudrait environ ${target}${P.goalKm>30&&target<28?" (plafond de 3 h de course à ton allure)":""}. ${why.length?'À ton allure, '+why.join(' et ')+'.':'Augmente tes heures ou repousse la date.'}`);
+  }
+  return {v:VERSION, made:today, vdot:vd, paces:pc, weeks, warnings, raceDate:P.raceDate, goalKm:P.goalKm};
 }
 
 function quality(phase,i,goalKm,v,pc,goalPace,recov,L){
@@ -293,7 +308,7 @@ function fmtP(s){ s=Math.round(s); return Math.floor(s/60)+':'+String(s%60).padS
 function fmtT(s){ s=Math.round(s); const h=Math.floor(s/3600),m=Math.floor(s%3600/60),x=s%60;
   return h ? `${h} h ${String(m).padStart(2,'0')} min ${String(x).padStart(2,'0')} s` : `${m} min ${String(x).padStart(2,'0')} s`; }
 
-return {vdot,timeFromVdot,paceAt,paces,currentVdot,personalK,criticalSpeed,predict,feasibility,generate,actuals,fmtP,fmtT,addD,diffD,monday};
+return {VERSION,vdot,timeFromVdot,paceAt,paces,currentVdot,personalK,criticalSpeed,predict,feasibility,generate,actuals,fmtP,fmtT,addD,diffD,monday};
 })();
 if(typeof module!=='undefined') module.exports=E;
 
@@ -508,6 +523,7 @@ function vPlan(){
   <div class="row" style="margin-top:20px"><button class="small" data-wk="-1" ${wk?'':'disabled'}>◀<span class="sr"> Précédente</span></button><h2 style="margin:0">Semaine ${w.n} / ${pl.weeks.length}</h2><button class="small" data-wk="1" ${wk<pl.weeks.length-1?'':'disabled'}><span class="sr">Suivante </span>▶</button></div>
   <p class="mute">${w.phase}${w.recov?', semaine de récupération':''} : ${n1(w.km)} km, environ ${Math.floor(w.min/60)} h ${String(w.min%60).padStart(2,'0')}${w.sessions.some(s=>s.strength)?', renforcement compris':''}</p>
   <div class="card">${w.sessions.map(s=>session(s,act)).join('')||'<p class="mute">Repos.</p>'}</div>
+  <h2>Toute la préparation</h2><div class="card"><table><tr><th>Sem.</th><th>Du</th><th>Longue</th><th>Total</th></tr>${pl.weeks.map((x,i)=>{const l=x.sessions.find(s=>s.type==='L'||s.type==='RACE');return `<tr><td><button class="small" data-go="${i}" aria-label="Voir la semaine ${x.n}">${x.n}</button></td><td>${fr(x.start,{day:'numeric',month:'short'})}</td><td class="num">${l?(l.type==='RACE'?'Course':n1(l.km)+' km'):'–'}</td><td>${n1(x.km)} km</td></tr>`}).join('')}</table></div>
   <h2>Sortie non prévue</h2><div class="card"><div class="row"><input id="fd" type="date" max="${TODAY}" value="${TODAY}" style="width:auto"><button data-act="free">Noter une sortie</button></div>${open&&open.free?form(open.date):''}</div>
   <h2>Tes allures (min/km)</h2><div class="card"><table>
   <tr><td>Endurance facile</td><td class="num">${E.fmtP(pc.E[0])} à ${E.fmtP(pc.E[1])}</td></tr><tr><td>Marathon</td><td class="num">${E.fmtP(pc.M)}</td></tr><tr><td>Seuil</td><td class="num">${E.fmtP(pc.T)}</td></tr><tr><td>VO2max (intervalles)</td><td class="num">${E.fmtP(pc.I)}</td></tr><tr><td>Vitesse (à plat)</td><td class="num">${E.fmtP(pc.R)}</td></tr></table>
@@ -516,7 +532,7 @@ function vPlan(){
 }
 
 function session(s,act){
-  const e=S.log[s.date], cap=act.longest&&s.type!=='RACE'&&s.date>TODAY&&s.km>act.longest*1.1+0.4 ? Math.floor(act.longest*2.2)/2 : null;
+  const e=S.log[s.date], ref=act.full?act.longest:Math.max(S.P.curLong||0,act.longest||0), cap=act.longest&&s.type!=='RACE'&&s.date>TODAY&&s.km>ref*1.1+0.4 ? Math.floor(ref*11)/10 : null;
   return `<div class="ses ${s.type}"><div class="day">${fr(s.date,{day:'numeric'})}<small>${fr(s.date,{weekday:'short'})}</small></div><div>
   <h3>${s.title} <span class="num">${n1(s.km)} km</span></h3>
   <p class="mute">${s.type==='RACE'?'':`environ ${s.min} min`}${s.type==='E'||s.type==='L'?`, ${E.fmtP(s.pace[0])} à ${E.fmtP(s.pace[1])} /km`:''}</p><p>${s.detail}</p>
@@ -583,6 +599,7 @@ document.addEventListener('click',ev=>{
   if(d.tab){tab=d.tab;open=null;msg='';gpsMsg=R&&R.state==='run'?gpsMsg:'';scrollTo(0,0)}
   else if(d.del!=null){S.races.splice(+d.del,1)}
   else if(d.wk){wk+=+d.wk;open=null}
+  else if(d.go){wk=+d.go;open=null;scrollTo(0,0)}
   else if(d.log){open={date:d.log}}
   else if(d.save){const km=+$('lk').value,min=+$('lm').value; if(!(km>0&&km<300&&min>0)){alertMsg(b,'Indique les km et les minutes.');return}
     S.log[d.save]={km,min,rpe:Math.min(10,Math.max(1,+$('lr').value||5)),pain:$('lp').checked};open=null}
@@ -614,6 +631,7 @@ document.addEventListener('click',ev=>{
 });
 function alertMsg(b,t){let p=b.parentElement.querySelector('.err');if(!p){p=document.createElement('span');p.className='err';p.setAttribute('role','alert');b.parentElement.append(p)}p.textContent=t}
 if(S.plan){wk=Math.max(0,S.plan.weeks.findIndex(w=>E.addD(w.start,6)>=TODAY));if(wk<0)wk=0}
+if(S.plan&&S.plan.v!==E.VERSION&&S.plan.raceDate>TODAY){ if(regenerate()) msg=''; }
 render();
 })();
 </script>
