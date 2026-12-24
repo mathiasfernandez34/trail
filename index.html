@@ -373,13 +373,178 @@ function fmtT(s){ s=Math.round(s); const h=Math.floor(s/3600),m=Math.floor(s%360
 return {VERSION,usualDays,hill,strength,vdot,timeFromVdot,paceAt,paces,currentVdot,personalK,criticalSpeed,predict,feasibility,generate,actuals,fmtP,fmtT,addD,diffD,monday};
 })();
 if(typeof module!=='undefined') module.exports=E;
+/* Moteur, partie 2 (version 8) : adaptation, courses intermédiaires, progression, jour J, chaleur.
+   Ce fichier AJOUTE des fonctions à E, il ne modifie aucun calcul existant. */
+(function(E){
+const D=E.addD, diff=E.diffD;
+const cost=i=>155.4*i**5-30.4*i**4-43.3*i**3+46.3*i**2+19.5*i+3.6;
+const clamp=(x,a,b)=>Math.min(b,Math.max(a,x));
+const fr1=x=>String(Math.round(x*10)/10).replace('.',',');
+const floorH=x=>Math.floor(x*2+1e-9)/2;
+
+/* Pente d'un kilomètre : coût de Minetti (2002) rapporté au plat. Descente : la moitié du gain seulement (choix pratique), plafond ±25 %. */
+function slopeFactor(g){
+  g=clamp(g,-0.25,0.25); const r=cost(g)/3.6;
+  return clamp(g>=0?r:1+0.5*(r-1),0.75,1.25);
+}
+
+/* ---------- 1. Plan adaptatif : règles d'entraîneur, pas des résultats de recherche ---------- */
+function adaptation(log,weeks,today){
+  const reasons=[]; let f=1,noQ=false;
+  const hit=(nf,nq,why)=>{f=Math.min(f,nf);noQ=noQ||nq;reasons.push(why)};
+  log=log||{};
+  const sess=(weeks||[]).flatMap(w=>w.sessions), byDate={}; sess.forEach(s=>byDate[s.date]=s);
+  const inR=(d,a,b)=>d>=D(today,-a)&&d<=D(today,-b);
+  const ent=Object.entries(log);
+  const logged28=ent.filter(([d])=>inR(d,28,1)).length;
+  const planned=sess.filter(s=>s.type!=='RACE'&&inR(s.date,14,1));
+  if(logged28>=2&&planned.length>=3){
+    const missed=planned.filter(s=>!log[s.date]||log[s.date].skipped).length, r=missed/planned.length;
+    if(r>=0.75)hit(0.7,true,`Tu as manqué ${missed} séances sur ${planned.length} ces 14 derniers jours : on repart plus doucement, sans intensité.`);
+    else if(r>=0.5)hit(0.85,true,`Tu as manqué ${missed} séances sur ${planned.length} ces 14 derniers jours : volume réduit et pas d’intensité cette semaine.`);
+  }
+  const last10=ent.filter(([d,e])=>inR(d,10,1)&&!e.skipped&&e.rpe>0);
+  const hard=last10.filter(([d,e])=>byDate[d]&&(byDate[d].type==='E'||byDate[d].type==='L')&&e.rpe>=7).length;
+  const avg=last10.length?last10.reduce((a,[,e])=>a+e.rpe,0)/last10.length:0;
+  if(hard>=2)hit(0.85,true,`Tes footings ou sorties longues sont notés 7/10 ou plus (${hard} fois en 10 jours) : ils devraient être faciles, signe de fatigue.`);
+  else if(last10.length>=2&&avg>=8)hit(0.85,true,`Ton effort ressenti moyen est de ${fr1(avg)}/10 sur 10 jours : trop élevé, on allège.`);
+  const load=(a,b)=>ent.filter(([d,e])=>inR(d,a,b)&&!e.skipped).reduce((s,[,e])=>s+(e.rpe||0)*(e.min||0),0);
+  const acute=load(7,1), ch=[1,2,3,4].map(k=>load(7+7*k,1+7*k)).filter(x=>x>0);
+  if(ch.length>=2){const chronic=ch.reduce((a,b)=>a+b,0)/ch.length; if(acute>1.5*chronic)hit(0.85,false,`Ta charge de la semaine (${Math.round(acute)}) dépasse de plus de 50 % ta moyenne habituelle (${Math.round(chronic)}) : on lisse pour limiter le risque de blessure.`)}
+  if(ent.some(([d,e])=>inR(d,7,1)&&e.pain))hit(0.8,true,'Une douleur est signalée cette semaine : pas d’intensité, volume réduit.');
+  return {f,noQ,reasons,key:`${f}|${noQ}|${today}`};
+}
+const mid=a=>(a[0]+a[1])/2;
+const wkRecount=w=>{w.km=w.sessions.filter(s=>s.type!=='RACE').reduce((a,s)=>a+s.km,0); w.min=w.sessions.reduce((a,s)=>a+(s.min||0)+(s.strength?.min||0),0)};
+const cloneW=w=>({...w,sessions:w.sessions.map(s=>({...s}))});
+function toEasy(s,km,title,detail,paceE){
+  Object.assign(s,{type:'E',title,work:null,fast:null,strides:false,pace:paceE,dplus:0,km,detail,adapted:true});
+  s.min=Math.round(km*mid(paceE)/60/5)*5||5;
+}
+function applyAdapt(weeks,ad,today,paceE){
+  if(!ad||(ad.f>=1&&!ad.noQ))return weeks;
+  return weeks.map(w=>{
+    if(!(D(w.start,6)>=today&&w.start<=D(today,7)))return w;
+    const c=cloneW(w);
+    c.sessions.forEach(s=>{
+      if(s.type==='RACE'||s.date<today)return;
+      const old=s.km, k=Math.max(1.5,Math.round(old*ad.f*2)/2);
+      if(s.type==='Q'&&ad.noQ){toEasy(s,Math.min(old,k),'Footing',`Intensité remplacée par de l’endurance facile, d’après ton suivi.`,paceE);return}
+      if(ad.noQ&&s.type==='L'&&s.fast)s.fast=null;
+      if(ad.f<1){s.km=k; s.min=Math.round((s.min||0)*k/old/5)*5||5; if(s.dplus)s.dplus=Math.round(s.dplus*k/old/10)*10; s.adapted=true}
+    });
+    wkRecount(c); return c;
+  });
+}
+
+/* ---------- 2. Courses intermédiaires ---------- */
+function applyMid(weeks,mids,ctx){
+  const warn=[]; let W=weeks.map(cloneW);
+  const list=(mids||[]).filter(m=>m&&m.date&&m.km>0&&m.date<ctx.finalDate).sort((a,b)=>a.date<b.date?-1:1);
+  for(const m of list){
+    const wi=W.findIndex(w=>m.date>=w.start&&m.date<=D(w.start,6)); if(wi<0)continue;
+    const name=m.name||`Course ${fr1(m.km)} km`, n=Math.min(7,Math.max(1,Math.round(m.km/5)));
+    if(diff(m.date,ctx.finalDate)<14)warn.push(`« ${name} » est à moins de 14 jours de ta course finale : la récupération risque de gêner ton affûtage. Choisis une date plus tôt si possible.`);
+    for(const w of W){
+      w.sessions=w.sessions.filter(s=>s.type==='RACE'||!(s.date===m.date||(s.date===D(m.date,-1)&&s.date>=ctx.today)));
+      w.sessions.forEach(s=>{
+        if(s.type==='RACE'||s.date<ctx.today)return;
+        const dd=diff(m.date,s.date);   // >0 : avant la course
+        if(dd===2||dd===3){ if(s.type==='Q')toEasy(s,Math.min(s.km,5),'Footing léger','Veille de course approchante : très facile.',ctx.paceE);
+          else if(s.km>6){const k=floorH(Math.max(3,s.km*0.6)); s.min=Math.round((s.min||0)*k/s.km/5)*5||5; s.km=k; s.adapted=true} }
+        else if(dd<0&&-dd<=n){
+          if(s.type==='Q')toEasy(s,Math.min(s.km,6),'Footing de récupération',`Récupération après « ${name} » : facile, sans intensité.`,ctx.paceE);
+          else if(s.type==='L'){const k=floorH(Math.max(4,s.km*0.7)); s.min=Math.round((s.min||0)*k/s.km/5)*5||5; s.km=k; s.fast=null; s.adapted=true; s.detail='Sortie longue raccourcie : tu récupères de ta course.'}
+          else if(s.km>6){const k=6; s.min=Math.round((s.min||0)*k/s.km/5)*5||5; s.km=k; s.adapted=true}
+        }
+      });
+    }
+    const ps=ctx.predict?ctx.predict(m.km):null, pace=ps?ps/m.km:ctx.fallbackPace;
+    W[wi].sessions.push({date:m.date,type:'RACE',title:name,km:m.km,pace,mid:true,min:ps?Math.round(ps/60):Math.round(m.km*pace/60),
+      detail:`Course intermédiaire. Prends-la comme un test : départ prudent, et note ton résultat ensuite pour affiner ton plan.${ps?` Temps estimé aujourd’hui : environ ${E.fmtT(ps)}.`:''}`});
+    W[wi].sessions.sort((a,b)=>a.date<b.date?-1:1);
+  }
+  W.forEach(wkRecount);
+  return {weeks:W,warnings:warn};
+}
+
+/* ---------- 3. Progression et records ---------- */
+function progress(races,today,goalKm,dplus,weekKm){
+  const ok=(races||[]).filter(r=>r.allOut!==false&&r.date<=today).map(r=>r.date).sort(); if(!ok.length)return [];
+  let start=E.monday(ok[0]); const from=D(E.monday(today),-7*30); if(start<from)start=from;
+  const out=[], at=d=>{const p=E.predict(races,d,goalKm,weekKm,dplus); if(p&&p.s>0)out.push({date:d,s:p.s})};
+  for(let d=start;d<=today;d=D(d,7))at(d);
+  if(!out.length||out[out.length-1].date!==today)at(today);
+  return out;
+}
+const BUCKETS=[[5,'5 km'],[10,'10 km'],[21.0975,'Semi-marathon'],[42.195,'Marathon']];
+function records(races){
+  return BUCKETS.map(([k,l])=>{
+    const c=(races||[]).filter(r=>r.allOut!==false&&Math.abs(r.km/k-1)<=0.03).sort((a,b)=>a.s*k/a.km-b.s*k/b.km)[0];
+    return c?{label:l,km:k,s:Math.round(c.s*k/c.km),date:c.date,real:c.km}:null;
+  }).filter(Boolean);
+}
+
+/* ---------- 4. Jour J ---------- */
+/* plan kilomètre par kilomètre : départ prudent (+2 % sur les 5 % premiers), fin plus ferme (−1 % sur les 10 % derniers).
+   C'est une règle pratique d'entraîneur. La somme des temps vaut exactement le temps visé. */
+function splitPlan(km,totalS,slopes){
+  const n=Math.ceil(km-1e-9), seg=[]; let tot=0;
+  for(let i=0;i<n;i++){
+    const len=Math.min(1,km-i), x=(i+len/2)/km;
+    const f=(x<0.05?1.02:x>0.9?0.99:1)*((slopes&&slopes[i])||1);
+    seg.push({k:i+1,len,w:len*f}); tot+=len*f;
+  }
+  let cum=0,prev=0;
+  seg.forEach(g=>{cum+=g.w; const c=Math.round(totalS*cum/tot); g.s=c-prev; g.cum=c; prev=c; g.pace=g.s/g.len});
+  return seg;
+}
+/* glucides par heure d'après la durée (ACSM / Jeukendrup 2014) et rappels */
+function fuel(totalS,gelCarbs){
+  const h=totalS/3600; let lo=0,hi=0,target=0,note;
+  if(h<0.75){note='Course courte : rien à prendre pendant l’effort. Un rinçage de bouche sucré est facultatif.'}
+  else if(h<1.25){lo=0;hi=30;target=0;note='Entre 45 min et 1 h 15 : 0 à 30 g de glucides par heure suffisent, ou un rinçage de bouche. Un gel est facultatif.'}
+  else if(h<=2.5){lo=30;hi=60;target=45;note='De 1 h 15 à 2 h 30 : vise 30 à 60 g de glucides par heure.'}
+  else {lo=60;hi=90;target=75;note='Au-delà de 2 h 30 : jusqu’à 90 g par heure, avec un mélange glucose et fructose (c’est ce qu’on trouve dans la plupart des gels). Entraîne ton ventre avant le jour J.'}
+  const events=[], g=gelCarbs>0?gelCarbs:25;
+  if(target>0){const gap=Math.max(15,Math.round(g/target*60/5)*5)*60; for(let t=25*60;t<totalS-10*60;t+=gap)events.push({s:t,type:'gel',text:'Prends ton gel, avec quelques gorgées d’eau.'})}
+  if(h>=0.75){for(let t=20*60;t<totalS-5*60;t+=20*60){if(!events.some(e=>Math.abs(e.s-t)<120))events.push({s:t,type:'eau',text:'Quelques gorgées d’eau, selon ta soif.'})}}
+  events.sort((a,b)=>a.s-b.s);
+  return {lo,hi,target,note,events,gels:events.filter(e=>e.type==='gel').length};
+}
+
+/* ---------- 5. Chaleur ---------- */
+/* Ely et coll. (2007), marathoniens élites : +1,7 % (5-10 °C WBGT) à +4,5 % (20-25 °C) de temps.
+   Ici : interpolation sur la température ressentie (approximation, la WBGT n'est pas disponible)
+   et majoration x1,5 pour un amateur (les coureurs plus lents sont plus touchés, sans chiffre précis : ESTIMATION). */
+function heatSlow(t){
+  if(!(t>10))return 0;
+  const pts=[[10,0],[12.5,0.8],[17.5,1.6],[22.5,2.8]];
+  let p;
+  if(t>=22.5)p=2.8+(t-22.5)*0.5;
+  else{ let i=1; while(t>pts[i][0])i++; const a=pts[i-1],b=pts[i]; p=a[1]+(b[1]-a[1])*(t-a[0])/(b[0]-a[0]) }
+  return Math.min(12,Math.round(p*1.5*10)/10);
+}
+
+/* ---------- 6. Temps par kilomètre : suis-je parti trop vite ? ---------- */
+function analyzeSplits(sp){
+  if(!Array.isArray(sp)||sp.length<3)return null;
+  const n=sp.length, avg=sp.reduce((a,b)=>a+b,0)/n, k=Math.max(1,Math.floor(n/3));
+  const first=sp.slice(0,k).reduce((a,b)=>a+b,0)/k, rest=sp.slice(k).reduce((a,b)=>a+b,0)/(n-k);
+  const h=Math.floor(n/2), a1=sp.slice(0,h).reduce((a,b)=>a+b,0)/h, a2=sp.slice(n-h).reduce((a,b)=>a+b,0)/h;
+  const pct=(rest-first)/rest, hp=(a2-a1)/a1;
+  return {n,avg,first,rest,pct,tooFast:pct>=0.03,k,half:hp>=0.015?'positif':hp<=-0.015?'négatif':'régulier',hp};
+}
+
+Object.assign(E,{slopeFactor,adaptation,applyAdapt,applyMid,progress,records,splitPlan,fuel,heatSlow,analyzeSplits,BUCKETS});
+})(typeof E!=='undefined'?E:require('./engine.js'));
 
 </script>
 <script>
 (()=>{
 const KEY='foulee-v1', $=id=>document.getElementById(id);
 const now=new Date(), TODAY=new Date(now-now.getTimezoneOffset()*60000).toISOString().slice(0,10);
-const blank=()=>({P:{goalKm:10,goalS:null,raceDate:'',hours:4,days:3,longDay:6,curKm:15,curLong:7,age:null,hrmax:null,strength:true,goalDplus:null,gear:[],avail:{},weekDays:[1,3,6]},races:[],log:{},runs:[],custom:[],route:null,plan:null});
+const blank=()=>({P:{goalKm:10,goalS:null,raceDate:'',hours:4,days:3,longDay:6,curKm:15,curLong:7,age:null,hrmax:null,strength:true,goalDplus:null,gear:[],avail:{},weekDays:[1,3,6]},races:[],log:{},runs:[],custom:[],route:null,plan:null,adapt:true});
 let S=blank(), tab='obj', wk=0, demo=false, open=null, msg='', stored=true;
 try{const x=JSON.parse(localStorage.getItem(KEY)); if(x&&x.P) S={...blank(),...x,P:{...blank().P,...x.P}}; if(!x.P.weekDays)S.P.weekDays=E.usualDays({...S.P,weekDays:null});
   for(const a of Object.values(S.P.avail||{}))if(a.n!=null&&!a.days)a.days=a.n>=2?E.usualDays({...S.P,weekDays:null,days:a.n}):a.n===1?[S.P.longDay]:[];}catch(e){stored=false}
@@ -583,7 +748,7 @@ function say(t){
 }
 const buzz=()=>{try{navigator.vibrate?.([200,100,200])}catch(e){}};
 const describe=x=>`${x.name}, ${x.s?dur(x.s):len(x.m)}${x.target?`, à ${spoken(x.target)} au kilomètre`:''}.`;
-const sessionsAhead=()=>(S.plan?.weeks.flatMap(w=>w.sessions)||[]).filter(s=>s.date>=TODAY&&s.date<=E.addD(TODAY,7));
+const sessionsAhead=()=>(planView().pl?.weeks.flatMap(w=>w.sessions)||[]).filter(s=>s.date>=TODAY&&s.date<=E.addD(TODAY,7));
 function newGuide(){
   const date=pick??(sessionsAhead()[0]?.date===TODAY?TODAY:'');
   const s=sessionsAhead().find(x=>x.date===date); if(!s)return null;
@@ -874,7 +1039,7 @@ function vRoute(){
   <button data-tab="${G.from||'rec'}">Retour</button>`;
 }
 function openRoute(date){
-  const s=date&&S.plan?.weeks.flatMap(w=>w.sessions).find(x=>x.date===date);
+  const s=date&&planView().pl?.weeks.flatMap(w=>w.sessions).find(x=>x.date===date);
   G.from=tab; G.list=[]; G.msg='';
   if(s){G.dist=Math.round(s.km*10)/10;G.label=s.title;G.pref=s.dplus?'hills':'flat';if(s.dplus)G.dp=s.dplus}else G.label='';
   tab='route';
@@ -886,6 +1051,24 @@ function routeClick(d){
   else if(d.rt==='use'){const c=G.list[G.sel];S.route={km:c.km,dplus:c.dplus,pts:thin(c.pts.map((p,i)=>[p[0],p[1],i?0:1]),500)};save();tab='rec';scrollTo(0,0)}
   else if(d.rt==='gpx'){const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([gpxOf(G.list[G.sel])],{type:'application/gpx+xml'}));a.download='foulee-itineraire.gpx';document.body.append(a);a.click();a.remove()}
 }
+
+/* Version 8 : plan adaptatif. Vue calculée à l'affichage, le plan enregistré n'est jamais modifié. */
+let pv=null;
+function planView(){
+  if(pv)return pv;
+  const pl=S.plan; if(!pl)return pv={pl:null,ad:null};
+  const ad=S.adapt!==false?E.adaptation(S.log,pl.weeks,TODAY):null;
+  const weeks=ad?E.applyAdapt(pl.weeks,ad,TODAY,pl.paces.E):pl.weeks;
+  return pv={pl:{...pl,weeks},ad};
+}
+function planTop(V){
+  return V.ad&&V.ad.reasons.length?`<div class="card warn"><h3>Plan adapté d’après ton suivi</h3><ul>${V.ad.reasons.map(r=>`<li>${esc(r)}</li>`).join('')}</ul><p class="mute">Les séances à venir de cette semaine et de la suivante sont allégées. Ce sont des règles d’entraîneur, pas des résultats d’étude. Tu peux les désactiver dans Objectif.</p></div>`:'';
+}
+const adaptCard=()=>`<h2>Plan adaptatif</h2><div class="card"><label style="color:var(--fg);font-size:1rem"><input id="autoadapt" type="checkbox" ${S.adapt!==false?'checked':''}>Adapter mon plan d’après mon suivi</label><p class="mute">Séances manquées, efforts trop élevés, douleur ou charge en hausse brutale : les séances à venir sont allégées et l’intensité est retirée si besoin. Ton plan de départ n’est jamais modifié.</p></div>`;
+document.addEventListener('change',ev=>{
+  if(ev.target.id==='autoadapt'){S.adapt=ev.target.checked;save();pv=null;render()}
+});
+const cleanV8=x=>({adapt:x.adapt!==false});
 
 const GEAR=[['barbell','Barre et disques'],['dumbbells','Haltères'],['kettlebell','Kettlebell'],['machines','Machines (salle)'],['bands','Élastiques'],['box','Box, banc ou marche'],['rope','Corde à sauter']];
 const recount=w=>{w.km=w.sessions.filter(s=>s.type!=='RACE').reduce((a,s)=>a+s.km,0); w.min=w.sessions.reduce((a,s)=>a+(s.min||0)+(s.strength?.min||0),0)};
@@ -938,9 +1121,10 @@ function vObj(){
   </div><fieldset><legend>Mes jours habituels de course</legend>${dayBoxes('data-wd',E.usualDays(P))}</fieldset><p><label><input id="strength" type="checkbox" ${P.strength?'checked':''}>Inclure le renforcement musculaire dans mes heures</label></p>
   <fieldset><legend>Mon matériel de renforcement</legend><div class="grid">${GEAR.map(([k,l])=>`<label><input type="checkbox" data-gear="${k}" ${P.gear.includes(k)?'checked':''}>${l}</label>`).join('')}</div><p class="mute">Rien de coché : exercices au poids du corps.</p></fieldset>
   <button class="main" data-act="make">${S.plan?'Recalculer mon plan':'Calculer mon plan'}</button></div>
+  ${adaptCard()}
   <p class="mute">Douleur à la poitrine, malaise, maladie cardiaque, grossesse ou blessure en cours : vois un médecin avant de commencer. Cette application ne remplace ni un médecin ni un entraîneur.</p>
   <button data-act="demo">${demo?'Quitter l’exemple':'Voir un exemple'}</button>
-  <p class="mute">Version 7</p>`;
+  <p class="mute">Version 8</p>`;
 }
 
 function verdict(f){
@@ -954,7 +1138,7 @@ function verdict(f){
 
 function vPlan(){
   if(!S.plan) return `<h1>Plan</h1><div class="card"><p>Ton plan apparaîtra ici après avoir saisi une course et ton objectif.</p><button class="main" data-tab="obj">Saisir mes données</button></div>`;
-  const pl=S.plan, f=E.feasibility(S.P,S.races,TODAY), pc=E.paces(E.currentVdot(S.races,TODAY)??pl.vdot);
+  const V=planView(), pl=V.pl, f=E.feasibility(S.P,S.races,TODAY), pc=E.paces(E.currentVdot(S.races,TODAY)??pl.vdot);
   wk=Math.min(wk,pl.weeks.length-1); const w=pl.weeks[wk], act=E.actuals(S.log,E.addD(TODAY,1));
   const left=Math.max(0,E.diffD(TODAY,pl.raceDate));
   const hr=S.P.hrmax||(S.P.age?Math.round(208-0.7*S.P.age):null);
@@ -964,6 +1148,7 @@ function vPlan(){
   ${stale?`<div class="card warn">Tes chronos ont changé. <button class="small" data-act="regen">Mettre à jour le plan</button></div>`:''}
   ${pl.warnings.map(x=>`<div class="card warn">${esc(x)}</div>`).join('')}
   ${act.pain?'<div class="card warn">Tu as signalé une douleur. Remplace l’intensité par du repos ou un footing léger, et consulte si elle dure ou modifie ta foulée.</div>':''}
+  ${planTop(V)}
   <div class="row" style="margin-top:20px"><button class="small" data-wk="-1" ${wk?'':'disabled'}>◀<span class="sr"> Précédente</span></button><h2 style="margin:0">Semaine ${w.n} / ${pl.weeks.length}</h2><button class="small" data-wk="1" ${wk<pl.weeks.length-1?'':'disabled'}><span class="sr">Suivante </span>▶</button></div>
   <p class="mute">${w.phase}${w.recov?', semaine de récupération':''} : ${n1(w.km)} km, environ ${Math.floor(w.min/60)} h ${String(w.min%60).padStart(2,'0')}${w.sessions.some(s=>s.strength)?', renforcement compris':''}</p>
   ${msg?`<div class="card warn" role="alert">${esc(msg)}</div>`:''}${availCard(w)}
@@ -980,7 +1165,7 @@ function session(s,act){
   const e=S.log[s.date], ref=act.full?act.longest:Math.max(S.P.curLong||0,act.longest||0), cap=act.longest&&s.type!=='RACE'&&s.date>TODAY&&s.km>ref*1.1+0.4 ? Math.floor(ref*11)/10 : null;
   return `<div class="ses ${s.type}"><div class="day">${fr(s.date,{day:'numeric'})}<small>${fr(s.date,{weekday:'short'})}</small></div><div>
   <h3>${s.title} <span class="num">${n1(s.km)} km${s.dplus?', D+ '+s.dplus+' m':''}</span></h3>
-  <p class="mute">${s.type==='RACE'?'':`environ ${s.min} min`}${s.type==='E'||s.type==='L'?`, ${E.fmtP(s.pace[0])} à ${E.fmtP(s.pace[1])} /km`:''}</p><p>${s.detail}</p>
+  <p class="mute">${s.type==='RACE'?'':`environ ${s.min} min`}${s.type==='E'||s.type==='L'?`, ${E.fmtP(s.pace[0])} à ${E.fmtP(s.pace[1])} /km`:''}</p><p>${s.detail}</p>${s.adapted?'<p class="mute">Adapté d’après ton suivi.</p>':''}
   ${s.strength?(s.strength.ex?`<details><summary>+ Renforcement ${s.strength.min} min</summary><ul>${s.strength.ex.map(x=>`<li>${x}</li>`).join('')}</ul><p class="mute">Repos 1 à 2 min entre les séries. Garde 2 répétitions en réserve et arrête si ça fait mal.</p></details>`:`<p class="mute">+ ${s.strength}</p>`):''}
   ${s.date>=TODAY&&!e?`<p><button class="small" data-route="${s.date}">Créer mon itinéraire</button></p>`:''}
   ${cap?`<p style="color:var(--hot)">D’après ton suivi, limite-toi à ${n1(cap)} km (+10 % de ta plus longue sortie récente).</p>`:''}
@@ -1028,6 +1213,7 @@ function vSci(){
 }
 
 function render(){
+  pv=null;
   $('app').innerHTML=(demo?'<div class="card warn">Exemple fictif, rien n’est enregistré. <button class="small" data-act="demo">Quitter</button></div>':'')+({obj:vObj,plan:vPlan,perso:vPerso,route:vRoute,rec:vRec,track:vTrack,sci:vSci})[tab]();
   $('nav').innerHTML=[['obj','Objectif'],['plan','Plan'],['perso','Séance'],['rec','Enregistrer'],['track','Suivi'],['sci','Calculs']].map(([k,l])=>`<button data-tab="${k}" ${tab===k?'aria-current="page"':''}>${l}</button>`).join('');
   if(tab==='route')drawMap(); else if(map){map.remove();map=null}
@@ -1042,7 +1228,7 @@ function readForm(){
 let real=null;
 document.addEventListener('click',ev=>{
   const b=ev.target.closest('button'); if(!b)return; const d=b.dataset;
-  readForm(); readRoute();
+  pv=null; readForm(); readRoute();
   if(d.route!=null){openRoute(d.route);scrollTo(0,0);render();return}
   if(d.rt){routeClick(d);render();return}
   if(d.cu){customClick(d);save();render();if(d.cu==='saverun'||d.cu==='run')scrollTo(0,0);return}
@@ -1079,7 +1265,7 @@ document.addEventListener('click',ev=>{
       P.weekDays=x.P.weekDays?dayList(x.P.weekDays):E.usualDays(P);
       const av={};for(const [k,a] of Object.entries(P.avail||{}))if(/^\d{4}-\d\d-\d\d$/.test(k)&&a)av[k]={...(Array.isArray(a.days)?{days:dayList(a.days)}:{}),...(a.h!=null?{h:+a.h||0}:{})};P.avail=av;
       if(!/^(\d{4}-\d\d-\d\d)?$/.test(P.raceDate))throw 0;
-      S={...blank(),P,races:x.races.map(r=>({date:r.date,km:+r.km,s:+r.s,allOut:r.allOut!==false,dplus:+r.dplus||0})),log:{},custom:cleanCustom(x.custom)};
+      S={...blank(),P,races:x.races.map(r=>({date:r.date,km:+r.km,s:+r.s,allOut:r.allOut!==false,dplus:+r.dplus||0})),log:{},custom:cleanCustom(x.custom),...cleanV8(x)};
       for(const [k,e] of Object.entries(x.log))S.log[k]={km:+e.km||0,min:+e.min||0,rpe:+e.rpe||0,pain:!!e.pain,skipped:!!e.skipped};
       S.runs=(Array.isArray(x.runs)?x.runs:[]).filter(u=>/^\d{4}-\d\d-\d\d$/.test(u.date)&&u.km>0&&u.s>0).map(u=>({id:+u.id||0,date:u.date,km:+u.km,s:+u.s,dplus:+u.dplus||0,pts:(Array.isArray(u.pts)?u.pts:[]).map(p=>[+p[0]||0,+p[1]||0,p[2]?1:0])}));
       if(x.plan&&P.raceDate)regenerate();tab=S.plan?'plan':'obj'}catch(e){$('bkm').textContent='Ce texte n’est pas une sauvegarde valide.';return}}
