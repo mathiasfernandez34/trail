@@ -1269,6 +1269,31 @@ document.addEventListener('change',ev=>{
 });
 
 
+/* ---------- progression ---------- */
+function progCard(){
+  if(!S.races.length)return'';
+  const pts=E.progress(S.races,TODAY,S.P.goalKm,S.P.goalDplus,S.P.curKm), recs=E.records(S.races);
+  let chart='';
+  if(pts.length>=2){
+    const W=320,H=180,L=50,Rr=10,T=12,B=30, vals=pts.map(p=>p.s).concat(S.P.goalS?[S.P.goalS]:[]);
+    let mn=Math.min(...vals),mx=Math.max(...vals); const pad=Math.max(30,(mx-mn)*0.08); mn-=pad;mx+=pad;
+    const t0=Date.parse(pts[0].date),t1=Date.parse(pts[pts.length-1].date), X=d=>Math.max(L,L+(t1===t0?0:(Date.parse(d)-t0)/(t1-t0))*(W-L-Rr)), Y=v=>T+(v-mn)/(mx-mn)*(H-T-B);
+    const ticks=[0,1,2,3].map(i=>mn+(mx-mn)*i/3);
+    const marks=S.races.filter(r=>r.allOut!==false&&r.date<=pts[pts.length-1].date);
+    chart=`<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Temps prévu sur ${n1(S.P.goalKm)} km semaine après semaine">
+    ${ticks.map(v=>`<line x1="${L}" x2="${W-Rr}" y1="${Y(v)}" y2="${Y(v)}" style="stroke:var(--line);stroke-width:1"/><text x="${L-4}" y="${Y(v)+4}" text-anchor="end">${showT(Math.round(v))}</text>`).join('')}
+    ${S.P.goalS?`<line x1="${L}" x2="${W-Rr}" y1="${Y(S.P.goalS)}" y2="${Y(S.P.goalS)}" style="stroke:var(--hot);stroke-width:1.5;stroke-dasharray:5 4"/>`:''}
+    <polyline points="${pts.map(p=>X(p.date).toFixed(1)+','+Y(p.s).toFixed(1)).join(' ')}" style="fill:none;stroke:var(--accent);stroke-width:2.5;stroke-linejoin:round"/>
+    ${pts.map(p=>`<circle cx="${X(p.date).toFixed(1)}" cy="${Y(p.s).toFixed(1)}" r="2.5" style="fill:var(--accent)"/>`).join('')}
+    ${marks.map(r=>`<path d="M${X(r.date).toFixed(1)} ${H-B+2} l-4 8 h8 z" style="fill:var(--ok)"/>`).join('')}
+    <text x="${L}" y="${H-2}">${fr(pts[0].date,{day:'numeric',month:'short'})}</text><text x="${W-Rr}" y="${H-2}" text-anchor="end">${fr(pts[pts.length-1].date,{day:'numeric',month:'short'})}</text></svg>
+    <p class="mute">Bleu : temps prévu sur ${n1(S.P.goalKm)} km d’après tes courses connues à chaque date. ${S.P.goalS?'Orange en pointillés : ton objectif. ':''}Triangles verts : tes courses. Plus la courbe monte, plus tu es rapide.</p>`;
+  } else chart='<p class="mute">Ajoute au moins deux courses à des dates différentes pour voir ta progression.</p>';
+  return `<h2>Ta progression</h2><div class="card">${chart}${pts.length?`<p>Prévision actuelle : <b class="num">${showT(Math.round(pts[pts.length-1].s))}</b> sur ${n1(S.P.goalKm)} km.</p>`:''}</div>
+  ${recs.length?`<h2>Tes records</h2><div class="card"><table><tr><th>Distance</th><th>Meilleur temps</th><th>Date</th></tr>${recs.map(r=>`<tr><td>${r.label}</td><td class="num">${showT(r.s)}</td><td>${fr(r.date,{day:'numeric',month:'short',year:'2-digit'})}</td></tr>`).join('')}</table><p class="mute">Courses à fond, à ±3 % de la distance (temps ramené à la distance exacte).</p></div>`:''}`;
+}
+
+
 const GEAR=[['barbell','Barre et disques'],['dumbbells','Haltères'],['kettlebell','Kettlebell'],['machines','Machines (salle)'],['bands','Élastiques'],['box','Box, banc ou marche'],['rope','Corde à sauter']];
 const recount=w=>{w.km=w.sessions.filter(s=>s.type!=='RACE').reduce((a,s)=>a+s.km,0); w.min=w.sessions.reduce((a,s)=>a+(s.min||0)+(s.strength?.min||0),0)};
 function regenerate(anchor){
@@ -1323,7 +1348,7 @@ function vObj(){
   ${adaptCard()}
   <p class="mute">Douleur à la poitrine, malaise, maladie cardiaque, grossesse ou blessure en cours : vois un médecin avant de commencer. Cette application ne remplace ni un médecin ni un entraîneur.</p>
   <button data-act="demo">${demo?'Quitter l’exemple':'Voir un exemple'}</button>
-  <p class="mute">Version 10</p>`;
+  <p class="mute">Version 11</p>`;
 }
 
 function verdict(f){
@@ -1393,6 +1418,7 @@ function vTrack(){
   ${rows.map((r,i)=>{const x=i*bw, h=v=>v/max*110, w=Math.min(bw*0.36,22);return `<rect x="${x+bw/2-w}" y="${125-h(r.plan)}" width="${w}" height="${h(r.plan)}" style="fill:var(--line)"/><rect x="${x+bw/2}" y="${125-h(r.done)}" width="${w}" height="${h(r.done)}" style="fill:var(--accent)"/><text x="${x+bw/2}" y="140" text-anchor="middle">${fr(r.st,{day:'numeric',month:'numeric'})}</text>${r.done?`<text x="${x+bw/2+w/2}" y="${121-h(r.done)}" text-anchor="middle">${Math.round(r.done)}</text>`:''}`}).join('')}</svg><p class="mute">Gris : prévu. Bleu : réalisé.</p></div>
   <h2>Charge d’entraînement</h2><div class="card"><table><tr><th>Semaine du</th><th>Km faits</th><th>Charge</th></tr>${rows.slice().reverse().map(r=>`<tr><td>${fr(r.st,{day:'numeric',month:'short'})}</td><td>${n1(r.done)}</td><td>${r.load||'0'}</td></tr>`).join('')}</table><p class="mute">Charge = effort ressenti × minutes (méthode de Foster). Surveille les hausses brutales.</p></div>`}
   ${races.length?`<h2>Ton niveau, course par course</h2><div class="card"><table><tr><th>Date</th><th>Course</th><th>Indice VDOT</th></tr>${races.map(r=>`<tr><td>${fr(r.date,{day:'numeric',month:'short',year:'2-digit'})}</td><td>${n1(r.km)} km${r.dplus?' (D+ '+r.dplus+')':''} en ${showT(r.s)}</td><td class="num">${n1(E.vdot(r.km*E.hill(r.km,r.dplus),r.s))}</td></tr>`).join('')}</table></div>`:''}
+  ${progCard()}
   <h2>Sauvegarde</h2><div class="card"><p class="mute">Tes données restent sur ce téléphone${stored?'':' (ce navigateur refuse l’enregistrement : copie ta sauvegarde)'}. Copie ce texte pour les garder ou les transférer.</p><textarea id="bk" rows="3" placeholder="Colle ici une sauvegarde pour la restaurer"></textarea><div class="row" style="justify-content:flex-start;margin-top:8px"><button data-act="export">Copier ma sauvegarde</button><button data-act="import">Restaurer</button><button data-act="wipe">${open==='wipe'?'Confirmer : tout effacer':'Tout effacer'}</button></div><p class="mute" id="bkm" role="status"></p></div>`;
 }
 
