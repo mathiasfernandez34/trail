@@ -629,7 +629,7 @@ addEventListener('pagehide',keep);
 
 function parseGpx(text){
   const doc=new DOMParser().parseFromString(text,'application/xml');
-  let m=0,s=0,first=null,up=0; const pts=[];
+  let m=0,s=0,first=null,up=0; const pts=[],kt=[];
   doc.querySelectorAll('trkseg').forEach(seg=>{let a=null; const alts=[];
     seg.querySelectorAll('trkpt').forEach(n=>{
       const pt=[+n.getAttribute('lat'),+n.getAttribute('lon')], t=Date.parse(n.querySelector('time')?.textContent);
@@ -638,19 +638,19 @@ function parseGpx(text){
       if(first==null)first=t;
       if(!a){a={pt,t};pts.push([...pt,1]);return}
       const d=meters(a.pt,pt), dt=(t-a.t)/1000; if(dt<=0||d<3)return;
-      if(d/dt<=8){ if(d/dt>=0.5){m+=d;s+=dt;} pts.push([...pt,0]); }
+      if(d/dt<=8){ if(d/dt>=0.5){const m0=m,s0=s;m+=d;s+=dt;while(Math.floor(m/1000)>kt.length){const k=kt.length+1;kt.push(s0+dt*((k*1000-m0)/d))}} pts.push([...pt,0]); }
       a={pt,t};
     });
     if(alts.length>1)up+=climb(alts,3);
   });
-  return m>=100&&s>0 ? {km:m/1000,s,start:first,dplus:up,pts:thin(pts)} : null;
+  return m>=100&&s>0 ? {km:m/1000,s,start:first,dplus:up,pts:thin(pts),...(kt.length?{splits:rSplits(kt).map(Math.round),tail:[Math.round(m-1000*kt.length),Math.round(s-kt[kt.length-1])]}:{})} : null;
 }
 const localDay=t=>new Date(t-new Date(t).getTimezoneOffset()*60000).toISOString().slice(0,10);
 
 function addRun(run,{rpe,pain,race,merge}){
   const date=localDay(run.start), old=S.log[date], min=Math.max(1,Math.round(run.s/60)), add=merge&&old&&!old.skipped;
   S.log[date]={km:Math.round(((add?old.km:0)+run.km)*100)/100, min:(add?old.min:0)+min, rpe:add?Math.max(old.rpe,rpe):rpe, pain:pain||!!(add&&old.pain)};
-  S.runs.push({id:run.start,date,km:Math.round(run.km*100)/100,s:Math.round(run.s),dplus:Math.round(run.dplus||0),pts:run.pts});
+  S.runs.push({id:run.start,date,km:Math.round(run.km*100)/100,s:Math.round(run.s),dplus:Math.round(run.dplus||0),pts:run.pts,...(run.splits&&run.splits.length?{splits:run.splits,tail:run.tail}:{})});
   S.runs=S.runs.sort((a,b)=>b.id-a.id).slice(0,60);
   const spk=run.s/run.km;
   if(race&&run.km>=1.5&&spk>150&&spk<900) S.races.push({km:Math.round(run.km*1000)/1000,s:Math.round(run.s),dplus:Math.round(run.dplus||0),date,allOut:true});
@@ -671,7 +671,7 @@ function vRec(title='Enregistrer',liveOnly=false){
     <div class="trio"><div>Distance (km)<b id="r-km">${(R.m/1000).toFixed(2).replace('.',',')}</b></div><div>Allure actuelle<b id="r-now">${nowPace()}</b></div><div>Allure moyenne<b id="r-avg">${paceTxt(R.m,elapsed())}</b></div></div><p class="mute">Dénivelé positif : <span id="r-up">${Math.round(R.up||0)}</span> m (approximatif)</p>
     <p class="mute" id="r-msg" role="status">${esc(gpsMsg)}</p><p id="r-kmlast"><b>${esc(R.kmMsg||'')}</b></p><div id="r-map">${liveMap()}</div>`;
     top = R.state!=='done' ? `<div id="r-guide">${guideBox()}</div>${voiceToggle()}${stats}<div class="grid">${R.state==='run'?'<button class="main" data-rec="pause">Pause</button>':'<button class="main" data-rec="resume">Reprendre</button>'}<button class="main" data-rec="stop">Terminer</button></div>`
-    : `${stats}<div class="card">${R.gaps?`<p class="mute">Le signal a été coupé ${R.gaps} fois : la distance est peut-être sous-estimée, vérifie-la.</p>`:''}
+    : `${stats}${doneSplits()}<div class="card">${R.gaps?`<p class="mute">Le signal a été coupé ${R.gaps} fois : la distance est peut-être sous-estimée, vérifie-la.</p>`:''}
     <div class="grid">${num('r-dist','Distance (km)',R.m?(R.m/1000).toFixed(2):'','step="0.01"')}${num('r-rpe','Effort ressenti (1 à 10)','','min="1" max="10"')}${num('r-dp','Dénivelé positif (m)',Math.round(R.up||0),'min="0"')}</div>
     <p><label><input id="r-pain" type="checkbox">Douleur pendant ou après</label></p><p><label><input id="r-race" type="checkbox">Couru à fond (compte comme chrono de référence)</label></p>
     ${S.log[localDay(R.start)]&&!S.log[localDay(R.start)].skipped?'<p><label><input id="r-merge" type="checkbox" checked>Ajouter à la sortie déjà notée ce jour (sinon la remplacer)</label></p>':''}
@@ -679,7 +679,7 @@ function vRec(title='Enregistrer',liveOnly=false){
   }
   const page=`<h1>${title}</h1>${msg?`<div class="card warn" role="alert">${esc(msg)}</div>`:''}${top}
   <h2>Importer une sortie</h2><div class="card"><label>Fichier GPX d’une montre ou d’une autre application<input id="gpx" type="file" accept=".gpx,application/gpx+xml,text/xml"></label></div>
-  <h2>Mes parcours</h2>${S.runs.length?S.runs.map((x,i)=>`<div class="card"><div class="row"><h3>${fr(x.date,{weekday:'short',day:'numeric',month:'long'})}</h3><button class="small" data-rundel="${i}">${open==='run'+i?'Confirmer':'Supprimer'}</button></div><p class="num">${x.km.toFixed(2).replace('.',',')} km, ${showT(x.s)}, ${E.fmtP(x.s/x.km)} /km${x.dplus?', D+ '+x.dplus+' m':''}</p>${route(x.pts)}</div>`).join(''):'<div class="card"><p class="mute">Tes parcours enregistrés apparaîtront ici.</p></div>'}`;
+  <h2>Mes parcours</h2>${S.runs.length?S.runs.map((x,i)=>`<div class="card"><div class="row"><h3>${fr(x.date,{weekday:'short',day:'numeric',month:'long'})}</h3><button class="small" data-rundel="${i}">${open==='run'+i?'Confirmer':'Supprimer'}</button></div><p class="num">${x.km.toFixed(2).replace('.',',')} km, ${showT(x.s)}, ${E.fmtP(x.s/x.km)} /km${x.dplus?', D+ '+x.dplus+' m':''}</p>${route(x.pts)}${x.splits&&x.splits.length>=3?`<h3 style="margin-top:10px">Tes kilomètres</h3>${splitsChart(x.splits,x.tail)}`:''}</div>`).join(''):'<div class="card"><p class="mute">Tes parcours enregistrés apparaîtront ici.</p></div>'}`;
   return liveOnly?page.split('<h2>Importer une sortie</h2>')[0]:page;
 }
 function recClick(d){
@@ -694,7 +694,8 @@ function recClick(d){
   else if(a==='trash'){if(open==='trash'){R=null;open=null}else open='trash'}
   else if(a==='save'){const km=+$('r-dist').value, s=elapsed(), spk=s/km;
     if(!(km>0&&km<300&&s>=30&&spk>150&&spk<1800)){msg='Vérifie la distance : elle ne correspond pas à la durée.';return}
-    addRun({km,s,start:R.start,pts:thin(R.pts),dplus:Math.max(0,+$('r-dp').value||0)},{rpe:Math.min(10,Math.max(1,+$('r-rpe').value||5)),pain:$('r-pain').checked,race:$('r-race').checked,merge:$('r-merge')?.checked});
+    const kt=R.kmT||[];
+    addRun({km,s,start:R.start,pts:thin(R.pts),dplus:Math.max(0,+$('r-dp').value||0),...(kt.length?{splits:rSplits(kt).map(Math.round),tail:[Math.round(Math.max(0,R.m-1000*kt.length)),Math.round(Math.max(0,s-kt[kt.length-1]))]}:{})},{rpe:Math.min(10,Math.max(1,+$('r-rpe').value||5)),pain:$('r-pain').checked,race:$('r-race').checked,merge:$('r-merge')?.checked});
     R=null;msg='';open=null}
   keep();
 }
@@ -1294,6 +1295,32 @@ function progCard(){
 }
 
 
+/* ---------- temps par kilomètre ---------- */
+const rSplits=kt=>kt.map((t,i)=>Math.round(t-(i?kt[i-1]:0)));
+function splitsChart(sp,tail){
+  const a=E.analyzeSplits(sp); if(!a)return'';
+  const W=320,H=150,top=16,bot=128,lo=Math.min(...sp),hi=Math.max(...sp),pad=Math.max(4,(hi-lo)*0.15), y=p=>top+(p-(lo-pad))/((hi+pad)-(lo-pad))*(bot-top);
+  const n=sp.length,bw=(W-16)/n,w=Math.max(2,bw*0.7), step=Math.ceil(n/12);
+  const bars=sp.map((p,i)=>{const x=8+i*bw+(bw-w)/2, fast=p<=a.avg;
+    return `<rect x="${x.toFixed(1)}" y="${y(p).toFixed(1)}" width="${w.toFixed(1)}" height="${(bot-y(p)).toFixed(1)}" style="fill:${fast?'var(--accent)':'var(--line)'}"/>${n<=12?`<text x="${(x+w/2).toFixed(1)}" y="${(y(p)-3).toFixed(1)}" text-anchor="middle" style="font-size:9px">${E.fmtP(p)}</text>`:''}${i%step===0?`<text x="${(x+w/2).toFixed(1)}" y="${H-6}" text-anchor="middle">${i+1}</text>`:''}`}).join('');
+  const pc=x=>String(Math.round(Math.abs(x)*1000)/10).replace('.',',');
+  const msgs=[];
+  if(a.tooFast)msgs.push(`<p class="hot">Départ trop rapide : ${a.k>1?`tes ${a.k} premiers km allaient`:'ton premier km allait'} ${pc(a.pct)} % plus vite que le reste (${E.fmtP(a.first)} contre ${E.fmtP(a.rest)} /km). Pars plus doucement la prochaine fois.</p>`);
+  else if(a.pct<=-0.03)msgs.push(`<p class="done">Départ prudent : ${a.k>1?`tes ${a.k} premiers km étaient`:'ton premier km était'} ${pc(a.pct)} % plus lent${a.k>1?'s':''} que le reste.</p>`);
+  else msgs.push(`<p class="done">Départ bien dosé : écart de ${pc(a.pct)} % seulement entre le début et la suite.</p>`);
+  if(a.half==='positif')msgs.push(`<p class="mute">Seconde moitié plus lente de ${pc(a.hp)} %.</p>`);
+  else if(a.half==='négatif')msgs.push(`<p class="mute">Seconde moitié plus rapide de ${pc(a.hp)} % (« negative split »).</p>`);
+  return `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Allure à chaque kilomètre"><line x1="8" x2="${W-8}" y1="${y(a.avg).toFixed(1)}" y2="${y(a.avg).toFixed(1)}" style="stroke:var(--hot);stroke-width:1.5;stroke-dasharray:5 4"/>${bars}</svg>
+  <p class="mute">Barres hautes bleues : km plus rapides que ta moyenne (${E.fmtP(a.avg)} /km, trait orange). Barres grises : plus lents.</p>${msgs.join('')}<p class="mute">Pour une séance d’intervalles ou un parcours vallonné, ces écarts sont normaux.</p>`;
+}
+function doneSplits(){return R&&R.kmT&&R.kmT.length>=3?`<div class="card"><h3>Tes kilomètres</h3>${splitsChart(rSplits(R.kmT))}</div>`:''}
+
+
+function cleanSplits(u){
+  return Array.isArray(u.splits)&&u.splits.length>=1&&u.splits.length<=300&&u.splits.every(v=>+v>30&&+v<3600)
+    ? {splits:u.splits.map(Number),tail:Array.isArray(u.tail)?[+u.tail[0]||0,+u.tail[1]||0]:[0,0]} : {};
+}
+
 const GEAR=[['barbell','Barre et disques'],['dumbbells','Haltères'],['kettlebell','Kettlebell'],['machines','Machines (salle)'],['bands','Élastiques'],['box','Box, banc ou marche'],['rope','Corde à sauter']];
 const recount=w=>{w.km=w.sessions.filter(s=>s.type!=='RACE').reduce((a,s)=>a+s.km,0); w.min=w.sessions.reduce((a,s)=>a+(s.min||0)+(s.strength?.min||0),0)};
 function regenerate(anchor){
@@ -1348,7 +1375,7 @@ function vObj(){
   ${adaptCard()}
   <p class="mute">Douleur à la poitrine, malaise, maladie cardiaque, grossesse ou blessure en cours : vois un médecin avant de commencer. Cette application ne remplace ni un médecin ni un entraîneur.</p>
   <button data-act="demo">${demo?'Quitter l’exemple':'Voir un exemple'}</button>
-  <p class="mute">Version 11</p>`;
+  <p class="mute">Version 12</p>`;
 }
 
 function verdict(f){
@@ -1498,7 +1525,7 @@ document.addEventListener('click',ev=>{
       if(!/^(\d{4}-\d\d-\d\d)?$/.test(P.raceDate))throw 0;
       S={...blank(),P,races:x.races.map(r=>({date:r.date,km:+r.km,s:+r.s,allOut:r.allOut!==false,dplus:+r.dplus||0})),log:{},custom:cleanCustom(x.custom),...cleanV8(x)};
       for(const [k,e] of Object.entries(x.log))S.log[k]={km:+e.km||0,min:+e.min||0,rpe:+e.rpe||0,pain:!!e.pain,skipped:!!e.skipped};
-      S.runs=(Array.isArray(x.runs)?x.runs:[]).filter(u=>/^\d{4}-\d\d-\d\d$/.test(u.date)&&u.km>0&&u.s>0).map(u=>({id:+u.id||0,date:u.date,km:+u.km,s:+u.s,dplus:+u.dplus||0,pts:(Array.isArray(u.pts)?u.pts:[]).map(p=>[+p[0]||0,+p[1]||0,p[2]?1:0])}));
+      S.runs=(Array.isArray(x.runs)?x.runs:[]).filter(u=>/^\d{4}-\d\d-\d\d$/.test(u.date)&&u.km>0&&u.s>0).map(u=>({id:+u.id||0,date:u.date,km:+u.km,s:+u.s,dplus:+u.dplus||0,pts:(Array.isArray(u.pts)?u.pts:[]).map(p=>[+p[0]||0,+p[1]||0,p[2]?1:0]),...cleanSplits(u)}));
       if(x.plan&&P.raceDate)regenerate();tab=S.plan?'plan':'obj'}catch(e){$('bkm').textContent='Ce texte n’est pas une sauvegarde valide.';return}}
   else if(d.act==='wipe'){if(open==='wipe'){stopGps();R=null;keep();S=blank();open=null;tab='obj'}else open='wipe'}
   save();render();
