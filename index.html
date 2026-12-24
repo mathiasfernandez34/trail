@@ -544,7 +544,7 @@ Object.assign(E,{slopeFactor,adaptation,applyAdapt,applyMid,progress,records,spl
 (()=>{
 const KEY='foulee-v1', $=id=>document.getElementById(id);
 const now=new Date(), TODAY=new Date(now-now.getTimezoneOffset()*60000).toISOString().slice(0,10);
-const blank=()=>({P:{goalKm:10,goalS:null,raceDate:'',hours:4,days:3,longDay:6,curKm:15,curLong:7,age:null,hrmax:null,strength:true,goalDplus:null,gear:[],avail:{},weekDays:[1,3,6]},races:[],log:{},runs:[],custom:[],route:null,plan:null,adapt:true});
+const blank=()=>({P:{goalKm:10,goalS:null,raceDate:'',hours:4,days:3,longDay:6,curKm:15,curLong:7,age:null,hrmax:null,strength:true,goalDplus:null,gear:[],avail:{},weekDays:[1,3,6]},races:[],log:{},runs:[],custom:[],route:null,plan:null,adapt:true,loc:null,swaps:[],runHour:8});
 let S=blank(), tab='obj', wk=0, demo=false, open=null, msg='', stored=true;
 try{const x=JSON.parse(localStorage.getItem(KEY)); if(x&&x.P) S={...blank(),...x,P:{...blank().P,...x.P}}; if(!x.P.weekDays)S.P.weekDays=E.usualDays({...S.P,weekDays:null});
   for(const a of Object.values(S.P.avail||{}))if(a.n!=null&&!a.days)a.days=a.n>=2?E.usualDays({...S.P,weekDays:null,days:a.n}):a.n===1?[S.P.longDay]:[];}catch(e){stored=false}
@@ -1057,8 +1057,14 @@ let pv=null;
 function planView(){
   if(pv)return pv;
   const pl=S.plan; if(!pl)return pv={pl:null,ad:null};
-  const ad=S.adapt!==false?E.adaptation(S.log,pl.weeks,TODAY):null;
-  const weeks=ad?E.applyAdapt(pl.weeks,ad,TODAY,pl.paces.E):pl.weeks;
+  let base=pl.weeks;
+  if((S.swaps||[]).length){
+    base=pl.weeks.map(w=>({...w,sessions:w.sessions.map(s=>({...s}))}));
+    for(const [a,b] of S.swaps){const all=base.flatMap(w=>w.sessions),x=all.find(s=>s.date===a),y=all.find(s=>s.date===b); if(x&&y){x.date=b;y.date=a}}
+    base.forEach(w=>w.sessions.sort((p,q)=>p.date<q.date?-1:1));
+  }
+  const ad=S.adapt!==false?E.adaptation(S.log,base,TODAY):null;
+  const weeks=ad?E.applyAdapt(base,ad,TODAY,pl.paces.E):base;
   return pv={pl:{...pl,weeks},ad};
 }
 function planTop(V){
@@ -1068,7 +1074,113 @@ const adaptCard=()=>`<h2>Plan adaptatif</h2><div class="card"><label style="colo
 document.addEventListener('change',ev=>{
   if(ev.target.id==='autoadapt'){S.adapt=ev.target.checked;save();pv=null;render()}
 });
-const cleanV8=x=>({adapt:x.adapt!==false});
+
+
+/* ---------- météo (Open-Meteo) ---------- */
+const WKEY='foulee-wx'; let WX=null,wxBusy=false,wxFail=0,wxMsg='',wxC=[];
+try{WX=JSON.parse(localStorage.getItem(WKEY))}catch(e){}
+const wxSame=()=>!!(WX&&S.loc&&WX.lat===S.loc.lat&&WX.lon===S.loc.lon&&WX.h&&WX.h.time);
+const wxFresh=()=>wxSame()&&Date.now()-WX.t<3600e3;
+const wxUsable=()=>wxSame()&&Date.now()-WX.t<12*3600e3;
+function wxGet(){
+  if(!S.loc||wxBusy||wxFresh()||Date.now()-wxFail<300e3)return;
+  wxBusy=true; const {lat,lon}=S.loc;
+  fetch(`https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&hourly=temperature_2m,apparent_temperature,precipitation_probability,wind_speed_10m,weather_code&timezone=auto&forecast_days=7`)
+   .then(r=>{if(!r.ok)throw 0;return r.json()})
+   .then(j=>{const h=j.hourly; if(!h||!Array.isArray(h.time))throw 0;
+     WX={t:Date.now(),lat,lon,h:{time:h.time,t:h.temperature_2m,at:h.apparent_temperature,p:h.precipitation_probability,w:h.wind_speed_10m,c:h.weather_code}};
+     try{localStorage.setItem(WKEY,JSON.stringify(WX))}catch(e){} wxMsg='';})
+   .catch(()=>{wxFail=Date.now();wxMsg='Météo indisponible pour l’instant (pas de réseau, ou ce mode bloque l’accès).'})
+   .finally(()=>{wxBusy=false; if(tab==='plan'||tab==='jourj')render()});
+}
+function wxAt(date,hour){
+  if(!wxUsable())return null;
+  const i=WX.h.time.indexOf(`${date}T${String(hour??S.runHour??8).padStart(2,'0')}:00`); if(i<0)return null;
+  const g=a=>a&&a[i]!=null?+a[i]:null, h=WX.h; if(g(h.at)==null&&g(h.t)==null)return null;
+  return {t:g(h.t)??g(h.at),at:g(h.at)??g(h.t),p:g(h.p)??0,w:g(h.w)??0,c:g(h.c)??0};
+}
+function wxAdvice(s){
+  const fc=wxAt(s.date); if(!fc)return null;
+  const warn=[]; let bad=false;
+  if(fc.c>=95){warn.push('orage prévu : ne sors pas');bad=true}
+  if(fc.t<=1&&fc.p>=30){warn.push('risque de verglas');bad=true}
+  else if(fc.at<=-8){warn.push('très froid');bad=true}
+  if(fc.at>=30){warn.push('très chaud : pars tôt ou raccourcis');bad=true}
+  if(fc.p>=70&&fc.c<95)warn.push('pluie probable');
+  if(fc.w>=35)warn.push('vent fort');
+  const pct=E.heatSlow(fc.at), pace=Array.isArray(s.pace)?(s.pace[0]+s.pace[1])/2:s.pace;
+  const slow=pct>=2&&pace&&s.type!=='RACE'?Math.round(pct/100*pace):0;
+  return {fc,warn,bad,pct,slow};
+}
+function wxLine(s){
+  if(s.date<TODAY)return''; const a=wxAdvice(s); if(!a)return'';
+  const {fc}=a;
+  return `<p class="mute">Météo à ${S.runHour||8} h : ${Math.round(fc.at)} °C ressenti, pluie ${Math.round(fc.p)} %, vent ${Math.round(fc.w)} km/h.${a.slow?` Chaleur : vise environ ${a.slow} s/km plus lent (estimation).`:''}</p>${a.warn.length?`<p class="hot">${esc(a.warn.join(', '))}.</p>`:''}`;
+}
+function wxSwaps(V){
+  const out=[];
+  for(const w of V.pl.weeks){
+    if(D8(w.start,6)<TODAY||w.start>D8(TODAY,6))continue;
+    const hard=s=>s.type==='Q'||s.type==='L';
+    for(const h of w.sessions){
+      if(!hard(h)||h.date<TODAY||h.date>D8(TODAY,6)||h.adapted||S.log[h.date])continue;
+      const a=wxAdvice(h); if(!a||!a.bad)continue;
+      for(const e of w.sessions){
+        if(e.type!=='E'||e.date<TODAY||e.adapted||e.mid||S.log[e.date])continue;
+        const b=wxAdvice(e); if(!b||b.bad)continue;
+        const type={}; w.sessions.forEach(s=>{type[s.date]=s.type}); type[h.date]=e.type; type[e.date]=h.type;
+        const ok=!Object.keys(type).some(d=>hard({type:type[d]})&&type[D8(d,1)]&&hard({type:type[D8(d,1)]})&&type[d]!=='RACE');
+        if(ok){out.push({h,e});break}
+      }
+    }
+  }
+  return out;
+}
+function wxCard(V){
+  const hours=[5,6,7,8,9,10,12,17,18,19,20,21];
+  if(!S.loc)return `<h2>Météo de tes séances</h2><div class="card"><p>Indique ta ville pour voir la météo prévue à l’heure de tes sorties, avec un conseil d’allure quand il fait chaud.</p>
+   <div class="row" style="flex-wrap:nowrap"><input id="wx-q" placeholder="Ville" aria-label="Ville" style="flex:1"><button data-wx="search">Chercher</button></div>
+   ${wxC.map((c,i)=>`<p><button class="small" data-wx="pick:${i}">${esc(c.name)}</button></p>`).join('')}
+   <p><button class="small" data-wx="geo">Utiliser ma position</button></p>${wxMsg?`<p class="mute" role="status">${esc(wxMsg)}</p>`:''}
+   <p class="mute">Seules les coordonnées de la ville (arrondies à environ 1 km) sont envoyées à Open-Meteo, un service gratuit.</p></div>`;
+  const rows=V.pl.weeks.flatMap(w=>w.sessions).filter(s=>s.date>=TODAY&&s.date<=D8(TODAY,6));
+  const sw=wxSwaps(V);
+  return `<h2>Météo de tes séances</h2><div class="card"><div class="row"><b>${esc(S.loc.name)}</b><span><button class="small" data-wx="change">Changer</button> <button class="small" data-wx="refresh">Actualiser</button></span></div>
+   <label>Heure habituelle de sortie<select id="wx-h">${hours.map(h=>`<option value="${h}" ${h===(S.runHour||8)?'selected':''}>${h} h</option>`).join('')}</select></label>
+   ${wxMsg?`<p class="mute" role="status">${esc(wxMsg)}</p>`:''}
+   ${rows.length?`<table><tr><th>Jour</th><th>Séance</th><th>Météo</th></tr>${rows.map(s=>{const a=wxAdvice(s);return `<tr><td>${fr(s.date,{weekday:'short',day:'numeric'})}</td><td>${esc(s.title)}</td><td>${a?`${Math.round(a.fc.at)} °C, ${Math.round(a.fc.p)} %, ${Math.round(a.fc.w)} km/h${a.slow?`, +${a.slow} s/km`:''}${a.warn.length?`<br><span class="hot">${esc(a.warn.join(', '))}</span>`:''}`:'–'}</td></tr>`}).join('')}</table>`:'<p class="mute">Aucune séance prévue dans les 7 prochains jours.</p>'}
+   <p class="mute">Colonnes : température ressentie, risque de pluie, vent. Le ralentissement par la chaleur est une estimation d’après Ely et coll. (2007), majorée pour un coureur amateur.</p>
+   ${sw.map(x=>`<div class="card warn"><p>Météo défavorable pour « ${esc(x.h.title)} » le ${fr(x.h.date,{weekday:'long',day:'numeric'})}. Tu peux l’échanger avec ton footing du ${fr(x.e.date,{weekday:'long',day:'numeric'})}, plus clément.</p><button class="small" data-wx="swap:${x.h.date}:${x.e.date}">Échanger les deux jours</button></div>`).join('')}
+   ${(S.swaps||[]).map(([a,b],i)=>`<p class="mute">Échange actif : ${fr(a,{weekday:'short',day:'numeric'})} et ${fr(b,{weekday:'short',day:'numeric'})} <button class="small" data-wx="unswap:${i}">Annuler</button></p>`).join('')}</div>`;
+}
+function wxClick(d){
+  const [a,x,y]=d.wx.split(':');
+  if(a==='search'){const q=($('wx-q')?.value||'').trim(); if(q.length<2){wxMsg='Écris au moins 2 lettres.';return}
+    wxMsg='Recherche…';
+    fetch('https://geocoding-api.open-meteo.com/v1/search?name='+encodeURIComponent(q)+'&count=5&language=fr').then(r=>{if(!r.ok)throw 0;return r.json()})
+     .then(j=>{wxC=(j.results||[]).filter(r=>isFinite(r.latitude)&&isFinite(r.longitude)).map(r=>({name:`${r.name}${r.admin1?', '+r.admin1:''}${r.country?' ('+r.country+')':''}`,lat:+(+r.latitude).toFixed(2),lon:+(+r.longitude).toFixed(2)})); wxMsg=wxC.length?'':'Aucune ville trouvée.'})
+     .catch(()=>{wxMsg='Recherche impossible pour l’instant (pas de réseau, ou ce mode bloque l’accès).'}).finally(()=>render());}
+  else if(a==='pick'){const c=wxC[+x]; if(c){S.loc={name:c.name.slice(0,80),lat:c.lat,lon:c.lon};wxC=[];wxMsg='';wxFail=0}}
+  else if(a==='geo'){wxMsg='Recherche de ta position…';
+    if(!navigator.geolocation){wxMsg='Position indisponible ici. Cherche ta ville.';return}
+    navigator.geolocation.getCurrentPosition(p=>{S.loc={name:'Ma position',lat:+p.coords.latitude.toFixed(2),lon:+p.coords.longitude.toFixed(2)};wxMsg='';wxFail=0;save();render()},()=>{wxMsg='Position refusée ou indisponible ici (normal dans Claude). Cherche ta ville.';render()},{timeout:15000,maximumAge:600000})}
+  else if(a==='change'){S.loc=null;wxMsg=''}
+  else if(a==='refresh'){wxFail=0;if(WX)WX.t=0;wxMsg=''}
+  else if(a==='swap'){S.swaps=[...(S.swaps||[]),[x,y]].slice(-20)}
+  else if(a==='unswap'){S.swaps=(S.swaps||[]).filter((_,i)=>i!==+x)}
+}
+
+
+const D8=(d,n)=>E.addD(d,n);
+const planBottom=V=>wxCard(V);
+document.addEventListener('change',ev=>{if(ev.target.id==='wx-h'){S.runHour=+ev.target.value||8;save();render()}});
+const DATE8=/^\d{4}-\d\d-\d\d$/;
+function cleanV8(x){
+  const o={adapt:x.adapt!==false,swaps:[],loc:null,runHour:Math.min(23,Math.max(0,Math.round(+x.runHour)||8))};
+  o.swaps=(Array.isArray(x.swaps)?x.swaps:[]).slice(0,20).filter(p=>Array.isArray(p)&&DATE8.test(p[0])&&DATE8.test(p[1])).map(p=>[p[0],p[1]]);
+  const l=x.loc; if(l&&isFinite(l.lat)&&isFinite(l.lon)&&Math.abs(l.lat)<=90&&Math.abs(l.lon)<=180)o.loc={name:String(l.name||'').slice(0,80),lat:+(+l.lat).toFixed(2),lon:+(+l.lon).toFixed(2)};
+  return o;
+}
 
 const GEAR=[['barbell','Barre et disques'],['dumbbells','Haltères'],['kettlebell','Kettlebell'],['machines','Machines (salle)'],['bands','Élastiques'],['box','Box, banc ou marche'],['rope','Corde à sauter']];
 const recount=w=>{w.km=w.sessions.filter(s=>s.type!=='RACE').reduce((a,s)=>a+s.km,0); w.min=w.sessions.reduce((a,s)=>a+(s.min||0)+(s.strength?.min||0),0)};
@@ -1124,7 +1236,7 @@ function vObj(){
   ${adaptCard()}
   <p class="mute">Douleur à la poitrine, malaise, maladie cardiaque, grossesse ou blessure en cours : vois un médecin avant de commencer. Cette application ne remplace ni un médecin ni un entraîneur.</p>
   <button data-act="demo">${demo?'Quitter l’exemple':'Voir un exemple'}</button>
-  <p class="mute">Version 8</p>`;
+  <p class="mute">Version 9</p>`;
 }
 
 function verdict(f){
@@ -1153,7 +1265,7 @@ function vPlan(){
   <p class="mute">${w.phase}${w.recov?', semaine de récupération':''} : ${n1(w.km)} km, environ ${Math.floor(w.min/60)} h ${String(w.min%60).padStart(2,'0')}${w.sessions.some(s=>s.strength)?', renforcement compris':''}</p>
   ${msg?`<div class="card warn" role="alert">${esc(msg)}</div>`:''}${availCard(w)}
   <div class="card">${w.sessions.map(s=>session(s,act)).join('')||'<p class="mute">Repos.</p>'}</div>
-  <h2>Toute la préparation</h2><div class="card"><table><tr><th>Sem.</th><th>Du</th><th>Jours</th><th>Longue</th><th>Total</th></tr>${pl.weeks.map((x,i)=>{const l=x.sessions.find(s=>s.type==='L'||s.type==='RACE');return `<tr><td><button class="small" data-go="${i}" aria-label="Voir la semaine ${x.n}">${x.n}</button></td><td>${fr(x.start,{day:'numeric',month:'short'})}</td><td>${(S.P.avail[x.start]?.days??E.usualDays(S.P)).slice().sort().map(d=>LETTERS[d]).join(' ')||'Repos'}</td><td class="num">${l?(l.type==='RACE'?'Course':n1(l.km)+' km'):'–'}</td><td>${n1(x.km)} km</td></tr>`}).join('')}</table></div>
+  ${planBottom(V)}<h2>Toute la préparation</h2><div class="card"><table><tr><th>Sem.</th><th>Du</th><th>Jours</th><th>Longue</th><th>Total</th></tr>${pl.weeks.map((x,i)=>{const l=x.sessions.find(s=>s.type==='L'||s.type==='RACE');return `<tr><td><button class="small" data-go="${i}" aria-label="Voir la semaine ${x.n}">${x.n}</button></td><td>${fr(x.start,{day:'numeric',month:'short'})}</td><td>${(S.P.avail[x.start]?.days??E.usualDays(S.P)).slice().sort().map(d=>LETTERS[d]).join(' ')||'Repos'}</td><td class="num">${l?(l.type==='RACE'?'Course':n1(l.km)+' km'):'–'}</td><td>${n1(x.km)} km</td></tr>`}).join('')}</table></div>
   <h2>Sortie non prévue</h2><div class="card"><div class="row"><input id="fd" type="date" max="${TODAY}" value="${TODAY}" style="width:auto"><button data-act="free">Noter une sortie</button></div>${open&&open.free?form(open.date):''}</div>
   <h2>Tes allures (min/km)</h2><div class="card"><table>
   <tr><td>Endurance facile</td><td class="num">${E.fmtP(pc.E[0])} à ${E.fmtP(pc.E[1])}</td></tr><tr><td>Marathon</td><td class="num">${E.fmtP(pc.M)}</td></tr><tr><td>Seuil</td><td class="num">${E.fmtP(pc.T)}</td></tr><tr><td>VO2max (intervalles)</td><td class="num">${E.fmtP(pc.I)}</td></tr><tr><td>Vitesse (à plat)</td><td class="num">${E.fmtP(pc.R)}</td></tr></table>
@@ -1165,7 +1277,7 @@ function session(s,act){
   const e=S.log[s.date], ref=act.full?act.longest:Math.max(S.P.curLong||0,act.longest||0), cap=act.longest&&s.type!=='RACE'&&s.date>TODAY&&s.km>ref*1.1+0.4 ? Math.floor(ref*11)/10 : null;
   return `<div class="ses ${s.type}"><div class="day">${fr(s.date,{day:'numeric'})}<small>${fr(s.date,{weekday:'short'})}</small></div><div>
   <h3>${s.title} <span class="num">${n1(s.km)} km${s.dplus?', D+ '+s.dplus+' m':''}</span></h3>
-  <p class="mute">${s.type==='RACE'?'':`environ ${s.min} min`}${s.type==='E'||s.type==='L'?`, ${E.fmtP(s.pace[0])} à ${E.fmtP(s.pace[1])} /km`:''}</p><p>${s.detail}</p>${s.adapted?'<p class="mute">Adapté d’après ton suivi.</p>':''}
+  <p class="mute">${s.type==='RACE'?'':`environ ${s.min} min`}${s.type==='E'||s.type==='L'?`, ${E.fmtP(s.pace[0])} à ${E.fmtP(s.pace[1])} /km`:''}</p><p>${s.detail}</p>${wxLine(s)}${s.adapted?'<p class="mute">Adapté d’après ton suivi.</p>':''}
   ${s.strength?(s.strength.ex?`<details><summary>+ Renforcement ${s.strength.min} min</summary><ul>${s.strength.ex.map(x=>`<li>${x}</li>`).join('')}</ul><p class="mute">Repos 1 à 2 min entre les séries. Garde 2 répétitions en réserve et arrête si ça fait mal.</p></details>`:`<p class="mute">+ ${s.strength}</p>`):''}
   ${s.date>=TODAY&&!e?`<p><button class="small" data-route="${s.date}">Créer mon itinéraire</button></p>`:''}
   ${cap?`<p style="color:var(--hot)">D’après ton suivi, limite-toi à ${n1(cap)} km (+10 % de ta plus longue sortie récente).</p>`:''}
@@ -1209,6 +1321,9 @@ function vSci(){
   ${ref('https://pubmed.ncbi.nlm.nih.gov/38627351/','Renforcement lourd','Les charges lourdes (au moins 80 % du maximum) améliorent la performance des coureurs, surtout combinées à des bonds (méta-analyse, Sports Medicine 2024).')}
   ${ref('https://pmc.ncbi.nlm.nih.gov/articles/PMC5000509','Prédiction marathon','Riegel prédit souvent un marathon trop rapide. Les modèles de Vickers et Vertosick (2016), qui ajoutent ton kilométrage, sont plus justes chez les amateurs et comptent double ici.')}
   <h2>Ce qui relève de la pratique d’entraîneur</h2><div class="card"><p>Les formules VDOT de Daniels et Gilbert sont un modèle établi mais ancien. La hausse d’environ 8 % par semaine, la semaine allégée sur quatre, les kilométrages maximaux, le contenu des séances et le progrès estimé avant la course sont des règles pratiques, sans preuve solide. Les prédictions ne tiennent pas compte de la chaleur, du vent ni du terrain technique.</p></div>
+  <h2>Chaleur et météo</h2>
+  ${ref('https://experts.umn.edu/en/publications/impact-of-weather-on-marathon-running-performance/','Chaleur et marathon','Ely et coll. (2007) : sur des décennies de marathons nord-américains, les élites ralentissent d’environ 1,7 % (5 à 10 °C de WBGT) à 4,5 % (20 à 25 °C), et les coureurs plus lents sont plus touchés. Le conseil d’allure interpole ces chiffres sur la température ressentie et les majore de 50 % pour un amateur : c’est une estimation, plafonnée à 12 %.')}
+  ${ref('https://open-meteo.com/en/docs','Prévisions météo','Prévisions horaires gratuites d’Open-Meteo. Elles ne remplacent pas un coup d’œil au ciel avant de partir.')}
   <h2>Dénivelé</h2><div class="card"><p>Le coût de la pente vient des mesures de Minetti et ses collègues (2002), faites en laboratoire. Pour une boucle, je compte la montée en entier et seulement la moitié du gain en descente. Ce dernier point est un choix pratique, pas un résultat de recherche.</p></div>`;
 }
 
@@ -1217,6 +1332,7 @@ function render(){
   $('app').innerHTML=(demo?'<div class="card warn">Exemple fictif, rien n’est enregistré. <button class="small" data-act="demo">Quitter</button></div>':'')+({obj:vObj,plan:vPlan,perso:vPerso,route:vRoute,rec:vRec,track:vTrack,sci:vSci})[tab]();
   $('nav').innerHTML=[['obj','Objectif'],['plan','Plan'],['perso','Séance'],['rec','Enregistrer'],['track','Suivi'],['sci','Calculs']].map(([k,l])=>`<button data-tab="${k}" ${tab===k?'aria-current="page"':''}>${l}</button>`).join('');
   if(tab==='route')drawMap(); else if(map){map.remove();map=null}
+  if(tab==='plan'&&S.loc)wxGet();
 }
 function readForm(){
   if(!$('gd'))return;
@@ -1229,6 +1345,7 @@ let real=null;
 document.addEventListener('click',ev=>{
   const b=ev.target.closest('button'); if(!b)return; const d=b.dataset;
   pv=null; readForm(); readRoute();
+  if(d.wx){wxClick(d);save();render();return}
   if(d.route!=null){openRoute(d.route);scrollTo(0,0);render();return}
   if(d.rt){routeClick(d);render();return}
   if(d.cu){customClick(d);save();render();if(d.cu==='saverun'||d.cu==='run')scrollTo(0,0);return}
