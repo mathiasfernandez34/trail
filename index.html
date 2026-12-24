@@ -491,8 +491,8 @@ function records(races){
 function splitPlan(km,totalS,slopes){
   const n=Math.ceil(km-1e-9), seg=[]; let tot=0;
   for(let i=0;i<n;i++){
-    const len=Math.min(1,km-i), x=(i+len/2)/km;
-    const f=(x<0.05?1.02:x>0.9?0.99:1)*((slopes&&slopes[i])||1);
+    const len=Math.min(1,km-i), a=i/km, b=(i+len)/km, ov=(lo,hi)=>Math.max(0,Math.min(b,hi)-Math.max(a,lo))/(b-a);
+    const f=(1+0.02*ov(0,0.05)-0.01*ov(0.9,1))*((slopes&&slopes[i])||1);
     seg.push({k:i+1,len,w:len*f}); tot+=len*f;
   }
   let cum=0,prev=0;
@@ -544,7 +544,7 @@ Object.assign(E,{slopeFactor,adaptation,applyAdapt,applyMid,progress,records,spl
 (()=>{
 const KEY='foulee-v1', $=id=>document.getElementById(id);
 const now=new Date(), TODAY=new Date(now-now.getTimezoneOffset()*60000).toISOString().slice(0,10);
-const blank=()=>({P:{goalKm:10,goalS:null,raceDate:'',hours:4,days:3,longDay:6,curKm:15,curLong:7,age:null,hrmax:null,strength:true,goalDplus:null,gear:[],avail:{},weekDays:[1,3,6]},races:[],log:{},runs:[],custom:[],route:null,plan:null,adapt:true,loc:null,swaps:[],runHour:8});
+const blank=()=>({P:{goalKm:10,goalS:null,raceDate:'',hours:4,days:3,longDay:6,curKm:15,curLong:7,age:null,hrmax:null,strength:true,goalDplus:null,gear:[],avail:{},weekDays:[1,3,6]},races:[],log:{},runs:[],custom:[],route:null,plan:null,adapt:true,loc:null,swaps:[],runHour:8,check:{},jj:null});
 let S=blank(), tab='obj', wk=0, demo=false, open=null, msg='', stored=true;
 try{const x=JSON.parse(localStorage.getItem(KEY)); if(x&&x.P) S={...blank(),...x,P:{...blank().P,...x.P}}; if(!x.P.weekDays)S.P.weekDays=E.usualDays({...S.P,weekDays:null});
   for(const a of Object.values(S.P.avail||{}))if(a.n!=null&&!a.days)a.days=a.n>=2?E.usualDays({...S.P,weekDays:null,days:a.n}):a.n===1?[S.P.longDay]:[];}catch(e){stored=false}
@@ -717,7 +717,8 @@ function announceKm(k){
   const T=R.kmT, tk=T[k-1], split=tk-(k>1?T[k-2]:0), avg=tk/k; let cmp='', cmpTxt='';
   if(k>1){const prev=T[k-2]/(k-1), d=split-prev; cmp=Math.abs(d)<2?'Même rythme que ta moyenne.':`${secs(Math.abs(d))} plus ${d<0?'rapide':'lent'} que ta moyenne.`; cmpTxt=Math.abs(d)<2?'même rythme que la moyenne':`${Math.round(Math.abs(d))} s ${d<0?'plus rapide':'plus lent'} que la moyenne`}
   R.kmMsg=`Km ${k} : ${E.fmtP(split)}${cmpTxt?', '+cmpTxt:''}. Moyenne ${E.fmtP(avg)} /km.`;
-  say(`Kilomètre ${k}, en ${spoken(split)}. ${cmp} Allure moyenne ${spoken(avg)}.`.replace('  ',' '));
+  const pln=R.guide&&R.guide.plan&&R.guide.plan[k-1], plTxt=pln&&Math.abs(split-pln)>=1?` Prévu : ${spoken(pln)}.`:'';
+  say(`Kilomètre ${k}, en ${spoken(split)}. ${cmp} Allure moyenne ${spoken(avg)}.${plTxt}`.replace('  ',' '));
 }
 const dur=s=>s>=60?`${Math.floor(s/60)} minute${s>=120?'s':''}${s%60?' '+s%60+' secondes':''}`:`${s} secondes`;
 const len=m=>m>=1000?`${n1(Math.round(m/100)/10)} kilomètre${m>=2000?'s':''}`:`${Math.round(m)} mètres`;
@@ -756,22 +757,27 @@ function newGuide(){
 }
 function startVoice(){
   if(window.speechSynthesis)speechSynthesis.cancel();
-  if(R.guide)say(`${R.guide.title}. ${describe(R.guide.steps[0])}`); else say('C’est parti.');
+  if(R.guide&&R.guide.steps[0]?.short)say(`${R.guide.title}. Premier kilomètre à ${spoken(R.guide.steps[0].target)}. Pars prudemment.`); else if(R.guide)say(`${R.guide.title}. ${describe(R.guide.steps[0])}`); else say('C’est parti.');
   R.kmSaid=0;
 }
-function nextStep(){
+function nextStep(auto){
   const g=R.guide; if(!g||g.i>=g.steps.length)return;
-  g.i++; g.at=elapsed(); g.m0=R.m; g.told=false; g.warn=g.at; buzz();
+  const prev=g.steps[g.i];
+  g.i++; g.at=elapsed(); g.m0=auto&&prev.short&&prev.m?g.m0+prev.m:R.m; g.told=false; g.warn=g.at;
+  if(g.i<g.steps.length&&g.steps[g.i].short)return;
+  buzz();
   say(g.i<g.steps.length?describe(g.steps[g.i]):'Séance terminée. Bravo ! Tu peux appuyer sur Terminer.');
 }
 function guideTick(){
   if(!R||R.state!=='run')return;
   const t=elapsed(); R.kmT=R.kmT||[];
   while((R.kmSaid||0)<R.kmT.length){R.kmSaid=(R.kmSaid||0)+1; announceKm(R.kmSaid)}
-  const g=R.guide; if(!g||g.i>=g.steps.length){paintGuide();return}
+  const g=R.guide;
+  if(g&&g.events)for(const e of g.events)if(!e.done&&t>=e.s){e.done=true;say(e.text);buzz()}
+  if(!g||g.i>=g.steps.length){paintGuide();return}
   const x=g.steps[g.i], left=x.s?x.s-(t-g.at):x.m-(R.m-g.m0);
-  if(left<=0){nextStep();paintGuide();return}
-  if(!g.told&&((x.s>=45&&left<=10)||(x.m>=600&&left<=100))){g.told=true; say(x.s?'Encore 10 secondes.':'Encore 100 mètres.')}
+  if(left<=0){nextStep(true);paintGuide();return}
+  if(!g.told&&!x.short&&((x.s>=45&&left<=10)||(x.m>=600&&left<=100))){g.told=true; say(x.s?'Encore 10 secondes.':'Encore 100 mètres.')}
   /* allure : seulement après 30 s dans l'étape, au plus une remarque toutes les 45 s */
   const a=R.recent, wait=x.custom?20:30, every=x.custom?25:45;
   if((x.band||x.lo)&&t-g.at>wait&&t-g.warn>every&&a.length>1&&Date.now()-a[a.length-1][0]<15000&&a[a.length-1][1]-a[0][1]>40){
@@ -1172,15 +1178,96 @@ function wxClick(d){
 
 
 const D8=(d,n)=>E.addD(d,n);
-const planBottom=V=>wxCard(V);
+const planBottom=V=>wxCard(V)+`<h2>Jour J</h2><div class="card"><p>Allure kilomètre par kilomètre, ravitaillement et liste de contrôle pour ta course.</p><button class="main" data-tab="jourj">Préparer le jour J</button></div>`;
 document.addEventListener('change',ev=>{if(ev.target.id==='wx-h'){S.runHour=+ev.target.value||8;save();render()}});
 const DATE8=/^\d{4}-\d\d-\d\d$/;
 function cleanV8(x){
-  const o={adapt:x.adapt!==false,swaps:[],loc:null,runHour:Math.min(23,Math.max(0,Math.round(+x.runHour)||8))};
+  const o={adapt:x.adapt!==false,swaps:[],loc:null,check:{},jj:null,runHour:Math.min(23,Math.max(0,Math.round(+x.runHour)||8))};
   o.swaps=(Array.isArray(x.swaps)?x.swaps:[]).slice(0,20).filter(p=>Array.isArray(p)&&DATE8.test(p[0])&&DATE8.test(p[1])).map(p=>[p[0],p[1]]);
   const l=x.loc; if(l&&isFinite(l.lat)&&isFinite(l.lon)&&Math.abs(l.lat)<=90&&Math.abs(l.lon)<=180)o.loc={name:String(l.name||'').slice(0,80),lat:+(+l.lat).toFixed(2),lon:+(+l.lon).toFixed(2)};
+  if(x.check&&typeof x.check==='object')for(const k of Object.keys(x.check))if(/^[ab]\d{1,2}$/.test(k))o.check[k]=1;
+  const j=x.jj; if(j&&typeof j==='object'){o.jj={t:String(j.t||'').slice(0,12),gel:+j.gel>=10&&+j.gel<=60?+j.gel:25,slopes:null,gname:''}; if(Array.isArray(j.slopes)&&j.slopes.length<=120&&j.slopes.every(q=>+q>=0.5&&+q<=1.5)){o.jj.slopes=j.slopes.map(Number);o.jj.gname=String(j.gname||'').slice(0,40)}}
   return o;
 }
+
+/* ---------- Jour J ---------- */
+const CK1=['Dossard et puce récupérés','Tenue de course sortie : rien de neuf le jour J','Chaussures déjà portées en sortie','Gels et boisson préparés','Repas du soir riche en féculents (pâtes, riz, pain), sans nouveauté','Trajet et heure de départ vérifiés','Coucher tôt, réveil réglé'];
+const CK0=['Petit-déjeuner 3 à 4 h avant le départ, déjà testé en entraînement','Boire à la soif jusqu’au départ','Gels dans la poche, ouverts à portée de main','Échauffement léger : 10 à 15 min de trot et quelques accélérations (courses courtes)','Départ prudent : les premiers kilomètres doivent paraître trop faciles','Tenue adaptée à la météo (vêtement jetable avant le départ s’il fait froid)'];
+function jj(){return S.jj||(S.jj={t:'',gel:25,slopes:null,gname:''})}
+function jjTarget(){
+  const t=parseT(jj().t||''); if(t&&t/S.P.goalKm>150&&t/S.P.goalKm<900)return Math.round(t);
+  if(S.P.goalS)return S.P.goalS;
+  try{const p=E.predict(S.races,TODAY,S.P.goalKm,S.P.curKm,S.P.goalDplus);return p?Math.round(p.s):null}catch(e){return null}
+}
+const jjSlopes=()=>{const s=jj().slopes; return Array.isArray(s)&&s.length>=Math.floor(S.P.goalKm)?s:null};
+function vJour(){
+  const back=`<p><button class="small" data-tab="plan">◀ Retour au plan</button></p>`;
+  if(!S.plan)return `<h1>Jour J</h1>${back}<div class="card"><p>Crée d’abord ton plan dans l’onglet Objectif.</p></div>`;
+  const km=S.P.goalKm, T=jjTarget(), J=jj();
+  if(!T)return `<h1>Jour J</h1>${back}<div class="card"><p>Ajoute une course récente ou un temps visé pour calculer ton plan de course.</p></div>`;
+  const sp=E.splitPlan(km,T,jjSlopes()), fu=E.fuel(T,J.gel);
+  const kmAt=t=>{let p=0;for(const g of sp){if(g.cum>=t)return (g.k-1)+g.len*(t-p)/g.s; p=g.cum} return km};
+  const left=E.diffD(TODAY,S.plan.raceDate), fc=left>=0&&left<=6?wxAt(S.plan.raceDate):null, slow=fc?E.heatSlow(fc.at):0;
+  const ck=(pre,list)=>list.map((t,i)=>`<label style="color:var(--fg);font-size:1rem"><input type="checkbox" data-ck="${pre}${i}" ${S.check&&S.check[pre+i]?'checked':''}>${esc(t)}</label>`).join('');
+  return `<h1>Jour J</h1>${back}
+  <div class="bib">${left>0?`Dans ${left} jour${left>1?'s':''}`:left===0?'Aujourd’hui':'Course passée'}<b>${showT(T)}</b>${n1(km)} km, ${E.fmtP(T/km)} /km en moyenne${S.P.goalDplus?`, D+ ${S.P.goalDplus} m`:''}</div>
+  <div class="card"><div class="grid"><label>Temps visé (h:mm:ss)<input id="jj-t" value="${esc(J.t||showT(T))}"></label>${num('jj-g','Glucides par gel (g)',J.gel,'min="10" max="60"')}</div>
+  <p class="mute">Par défaut : ton temps visé, sinon ta prévision actuelle.</p></div>
+  ${fc?`<div class="card"><p>Prévision à ${S.runHour||8} h : ${Math.round(fc.at)} °C ressenti, pluie ${Math.round(fc.p)} %, vent ${Math.round(fc.w)} km/h.</p>${slow>=1?`<p class="hot">Chaleur : prévois environ ${slow} % de temps en plus (estimation), soit ${showT(Math.round(T*(1+slow/100)))}.</p>`:''}</div>`:''}
+  <h2>Allure kilomètre par kilomètre</h2><div class="card"><p class="mute">Départ prudent (+2 % sur les premiers 5 %), fin plus ferme (−1 % sur les derniers 10 %). Règle pratique d’entraîneur. La somme fait exactement ${showT(T)}.${jjSlopes()?` Pente de ton tracé prise en compte (${esc(J.gname||'GPX')}).`:''}</p>
+  <div style="max-height:340px;overflow:auto"><table><tr><th>Km</th><th>Allure</th><th>Temps</th><th>Cumul</th></tr>${sp.map(g=>`<tr><td>${g.len<1?n1(km):g.k}</td><td>${E.fmtP(g.pace)}</td><td>${showT(g.s)}</td><td>${showT(g.cum)}</td></tr>`).join('')}</table></div>
+  <label style="margin-top:10px">Tracé de la course (fichier GPX, facultatif)<input id="jj-gpx" type="file" accept=".gpx,application/gpx+xml,text/xml"></label>
+  ${J.slopes?`<p><button class="small" data-jj="noslope">Retirer le tracé</button></p>`:''}${msg?`<p class="hot" role="alert">${esc(msg)}</p>`:''}</div>
+  <h2>Ravitaillement</h2><div class="card"><p>${esc(fu.note)}</p>
+  ${fu.target?`<p><b>Objectif : environ ${fu.target} g de glucides par heure</b>, soit ${fu.gels} gel${fu.gels>1?'s':''} de ${J.gel} g.</p>`:''}
+  ${fu.events.length?`<table><tr><th>Temps</th><th>Km (environ)</th><th>À faire</th></tr>${fu.events.map(e=>`<tr><td>${showT(e.s)}</td><td>${n1(kmAt(e.s))}</td><td>${e.type==='gel'?'<b>Gel</b>':'Eau'}</td></tr>`).join('')}</table>`:''}
+  <p class="mute">Eau : bois selon ta soif. Perdre 2 à 3 % de ton poids en eau peut nuire à la performance, mais boire beaucoup trop est aussi un risque (hyponatrémie). Sources : Jeukendrup 2014 et position de l’ACSM sur les liquides (2007).</p></div>
+  <h2>Avant la course</h2><div class="card"><p>Les deux derniers jours, augmente la part de féculents (pâtes, riz, pain, pommes de terre) et garde tes habitudes pour le reste. Ne teste rien de nouveau. Dernier vrai repas 3 à 4 h avant le départ, pauvre en graisses et en fibres.</p><p class="mute">Ce sont des règles pratiques courantes, pas des résultats d’étude lus pour cette application.</p></div>
+  <h2>Veille de la course</h2><div class="card">${ck('a',CK1)}</div>
+  <h2>Matin de la course</h2><div class="card">${ck('b',CK0)}</div>
+  <h2>Courir avec la voix</h2><div class="card"><p>Lance l’enregistrement avec les allures du tableau, une annonce à chaque kilomètre et les rappels de gel. Il faut la version installée pour le GPS.</p><button class="main" data-jj="run">Démarrer la course</button></div>`;
+}
+function raceGuide(){
+  const T=jjTarget(); if(!T)return null;
+  const sp=E.splitPlan(S.P.goalKm,T,jjSlopes()), fu=E.fuel(T,jj().gel);
+  return {title:'Course',steps:sp.map(g=>({name:`Kilomètre ${g.k}`,m:g.len*1000,target:g.pace,band:[g.pace*0.95,g.pace*1.05],short:true})),i:0,at:0,m0:0,warn:0,told:false,
+    events:fu.events.map(e=>({s:e.s,text:e.text,done:false})),plan:sp.map(g=>g.s)};
+}
+function jjClick(d){
+  if(d.jj==='noslope'){jj().slopes=null;jj().gname=''}
+  else if(d.jj==='run'){
+    if(demo){msg='Quitte l’exemple pour enregistrer.';return}
+    if(R){msg='Une sortie est déjà en cours dans l’onglet Enregistrer.';return}
+    const g=raceGuide(); if(!g){msg='Pas de temps visé.';return}
+    R=newRec();R.guide=g;msg='';startGps();startVoice();tab='rec';scrollTo(0,0)}
+}
+function gpxProfile(text,goalKm){
+  const doc=new DOMParser().parseFromString(text,'application/xml'), pts=[];
+  doc.querySelectorAll('trkpt').forEach(n=>{const la=+n.getAttribute('lat'),lo=+n.getAttribute('lon'),el=parseFloat(n.querySelector('ele')?.textContent); if(isFinite(la)&&isFinite(lo))pts.push([la,lo,isFinite(el)?el:null])});
+  if(pts.length<10)return null;
+  let cum=[0]; for(let i=1;i<pts.length;i++)cum.push(cum[i-1]+meters(pts[i-1],pts[i]));
+  const total=cum[cum.length-1]; if(total<1000)return null;
+  const el=pts.map(p=>p[2]); if(el.filter(x=>x!=null).length<pts.length*0.8)return {km:total/1000,slopes:null};
+  let last=el.find(x=>x!=null); const e=el.map(x=>last=x??last);
+  const sm=e.map((_,i)=>{let a=0,c=0;for(let j=Math.max(0,i-4);j<=Math.min(e.length-1,i+4);j++){a+=e[j];c++}return a/c});
+  const at=m=>{let i=cum.findIndex(c=>c>=m); if(i<0)i=cum.length-1; if(i<=0)return sm[0]; const f=(m-cum[i-1])/Math.max(1e-6,cum[i]-cum[i-1]); return sm[i-1]+(sm[i]-sm[i-1])*f};
+  const n=Math.ceil(goalKm-1e-9), slopes=[];
+  for(let k=0;k<n;k++){const a=k*1000,b=Math.min((k+1)*1000,total); slopes.push(b-a>=200?+E.slopeFactor((at(b)-at(a))/(b-a)).toFixed(3):1)}
+  return {km:total/1000,slopes};
+}
+document.addEventListener('change',ev=>{
+  const t=ev.target;
+  if(t.id==='jj-gpx'){const f=t.files[0]; if(!f)return;
+    f.text().then(x=>{const p=f.size<15e6&&gpxProfile(x,S.P.goalKm);
+      if(!p||!p.slopes)msg=p?'Ce tracé n’a pas d’altitude : impossible de calculer les pentes.':'Fichier GPX illisible.';
+      else if(Math.abs(p.km/S.P.goalKm-1)>0.1)msg=`Ce tracé fait ${n1(p.km)} km alors que ta course en fait ${n1(S.P.goalKm)} : fichier ignoré.`;
+      else{jj().slopes=p.slopes;jj().gname=f.name.slice(0,40);msg=''}
+      save();render()})}
+  else if(t.id==='jj-t'){jj().t=t.value.trim().slice(0,12);save();render()}
+  else if(t.id==='jj-g'){const g=+t.value; if(g>=10&&g<=60){jj().gel=g;save();render()}}
+  else if(t.dataset.ck){S.check=S.check||{}; if(t.checked)S.check[t.dataset.ck]=1; else delete S.check[t.dataset.ck]; save()}
+});
+
 
 const GEAR=[['barbell','Barre et disques'],['dumbbells','Haltères'],['kettlebell','Kettlebell'],['machines','Machines (salle)'],['bands','Élastiques'],['box','Box, banc ou marche'],['rope','Corde à sauter']];
 const recount=w=>{w.km=w.sessions.filter(s=>s.type!=='RACE').reduce((a,s)=>a+s.km,0); w.min=w.sessions.reduce((a,s)=>a+(s.min||0)+(s.strength?.min||0),0)};
@@ -1236,7 +1323,7 @@ function vObj(){
   ${adaptCard()}
   <p class="mute">Douleur à la poitrine, malaise, maladie cardiaque, grossesse ou blessure en cours : vois un médecin avant de commencer. Cette application ne remplace ni un médecin ni un entraîneur.</p>
   <button data-act="demo">${demo?'Quitter l’exemple':'Voir un exemple'}</button>
-  <p class="mute">Version 9</p>`;
+  <p class="mute">Version 10</p>`;
 }
 
 function verdict(f){
@@ -1329,10 +1416,10 @@ function vSci(){
 
 function render(){
   pv=null;
-  $('app').innerHTML=(demo?'<div class="card warn">Exemple fictif, rien n’est enregistré. <button class="small" data-act="demo">Quitter</button></div>':'')+({obj:vObj,plan:vPlan,perso:vPerso,route:vRoute,rec:vRec,track:vTrack,sci:vSci})[tab]();
+  $('app').innerHTML=(demo?'<div class="card warn">Exemple fictif, rien n’est enregistré. <button class="small" data-act="demo">Quitter</button></div>':'')+({obj:vObj,plan:vPlan,perso:vPerso,route:vRoute,rec:vRec,track:vTrack,sci:vSci,jourj:vJour})[tab]();
   $('nav').innerHTML=[['obj','Objectif'],['plan','Plan'],['perso','Séance'],['rec','Enregistrer'],['track','Suivi'],['sci','Calculs']].map(([k,l])=>`<button data-tab="${k}" ${tab===k?'aria-current="page"':''}>${l}</button>`).join('');
   if(tab==='route')drawMap(); else if(map){map.remove();map=null}
-  if(tab==='plan'&&S.loc)wxGet();
+  if((tab==='plan'||tab==='jourj')&&S.loc)wxGet();
 }
 function readForm(){
   if(!$('gd'))return;
@@ -1346,6 +1433,7 @@ document.addEventListener('click',ev=>{
   const b=ev.target.closest('button'); if(!b)return; const d=b.dataset;
   pv=null; readForm(); readRoute();
   if(d.wx){wxClick(d);save();render();return}
+  if(d.jj){jjClick(d);save();render();return}
   if(d.route!=null){openRoute(d.route);scrollTo(0,0);render();return}
   if(d.rt){routeClick(d);render();return}
   if(d.cu){customClick(d);save();render();if(d.cu==='saverun'||d.cu==='run')scrollTo(0,0);return}
