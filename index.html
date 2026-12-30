@@ -1357,6 +1357,41 @@ function midClick(d,b){
 }
 
 
+/* ---------- bilan de semaine ---------- */
+function weekStats(w){
+  const end=D8(w.start,6), ents=Object.entries(S.log).filter(([d])=>d>=w.start&&d<=end);
+  const done=ents.filter(([,e])=>!e.skipped), km=done.reduce((a,[,e])=>a+(+e.km||0),0);
+  const plan=w.sessions.filter(s=>s.type!=='RACE'||true), planKm=plan.reduce((a,s)=>a+s.km,0);
+  const due=plan.filter(s=>s.date<TODAY).length, missed=plan.filter(s=>s.date<TODAY&&(!S.log[s.date]||S.log[s.date].skipped)).length;
+  const rp=done.filter(([,e])=>e.rpe>0), rpe=rp.length?rp.reduce((a,[,e])=>a+e.rpe,0)/rp.length:null;
+  return {n:w.n,start:w.start,planKm,km,sessions:done.length,planned:plan.length,due,missed,rpe,pain:done.some(([,e])=>e.pain),current:end>=TODAY};
+}
+function weekReview(){
+  const V=planView(); if(!V.pl)return'';
+  const ws=V.pl.weeks.filter(w=>w.start<=TODAY).slice(-12).map(weekStats);
+  if(!ws.length)return'';
+  const any=ws.some(w=>w.km>0);
+  const f1=x=>String(Math.round(x*10)/10).replace('.',',');
+  let chart='';
+  const W=320,H=170,L=34,Rr=8,T=10,B=28, mx=Math.max(5,...ws.map(w=>Math.max(w.km,w.planKm)))*1.08;
+  const Y=v=>T+(1-v/mx)*(H-T-B), bw=(W-L-Rr)/ws.length, w1=Math.min(14,bw*0.36);
+  chart=`<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Kilomètres prévus et faits par semaine">
+   ${[0,0.5,1].map(f=>{const v=mx/1.08*f;return `<line x1="${L}" x2="${W-Rr}" y1="${Y(v)}" y2="${Y(v)}" style="stroke:var(--line);stroke-width:1"/><text x="${L-4}" y="${Y(v)+4}" text-anchor="end">${Math.round(v)}</text>`}).join('')}
+   ${ws.map((w,i)=>{const cx=L+bw*(i+0.5);return `<rect x="${(cx-w1-1).toFixed(1)}" y="${Y(w.planKm).toFixed(1)}" width="${w1.toFixed(1)}" height="${(H-B-Y(w.planKm)).toFixed(1)}" style="fill:var(--line)"/><rect x="${(cx+1).toFixed(1)}" y="${Y(w.km).toFixed(1)}" width="${w1.toFixed(1)}" height="${Math.max(0,H-B-Y(w.km)).toFixed(1)}" style="fill:var(--accent)"/><text x="${cx.toFixed(1)}" y="${H-12}" text-anchor="middle">${w.n}</text>`}).join('')}
+   <text x="${L}" y="${H-1}">Semaine du plan</text></svg>
+   <p class="mute">Gris : kilomètres prévus. Bleu : kilomètres faits (la semaine en cours n'est pas finie).</p>`;
+  const last=ws.filter(w=>!w.current).slice(-1)[0], cur=ws.find(w=>w.current);
+  const line=(w,label)=>`<p><b>${label} (semaine ${w.n})</b> : <span class="num">${f1(w.km)} km</span> faits sur ${f1(w.planKm)} prévus${w.planKm?` (${Math.round(w.km/w.planKm*100)} %)`:''}, ${w.sessions} sortie${w.sessions>1?'s':''} enregistrée${w.sessions>1?'s':''}${w.due?`, ${w.missed} séance${w.missed>1?'s':''} manquée${w.missed>1?'s':''} sur ${w.due} déjà passée${w.due>1?'s':''}`:''}${w.rpe?`, effort moyen ${f1(w.rpe)}/10`:''}.</p>`;
+  const rec=ws.filter(w=>!w.current).slice(-4), pr=rec.reduce((a,w)=>a+w.planKm,0), dn=rec.reduce((a,w)=>a+w.km,0);
+  let verdict='';
+  if(!any)verdict='Tu n’as encore rien enregistré : note tes sorties dans le Plan ou enregistre-les, et ce bilan se remplira.';
+  else if(rec.length&&pr>0){const r=dn/pr, rpes=rec.filter(w=>w.rpe).map(w=>w.rpe), ra=rpes.length?rpes.reduce((a,b)=>a+b,0)/rpes.length:0;
+    verdict=r>=0.9?'Tu suis bien ton plan sur les dernières semaines.':r>=0.7?'Tu es un peu en dessous du plan sur les dernières semaines : rien de grave, mais ne rattrape pas les kilomètres manqués d’un coup.':'Tu es nettement en dessous du plan sur les dernières semaines : le plan adaptatif allège la suite, ou refais ton plan depuis Objectif si ta situation a changé.';
+    if(r>1.15)verdict='Tu cours plus que prévu : attention à ne pas monter trop vite, la récupération fait partie du plan.';
+    if(ra>=7)verdict+=' Ton effort ressenti moyen est élevé (plus de 7 sur 10) : garde tes footings vraiment faciles.';}
+  return `<h2>Bilan de semaine</h2><div class="card">${last?line(last,'Dernière semaine terminée'):''}${cur?line(cur,'Cette semaine'):''}${verdict?`<p>${esc(verdict)}</p>`:''}</div>`;
+}
+
 const GEAR=[['barbell','Barre et disques'],['dumbbells','Haltères'],['kettlebell','Kettlebell'],['machines','Machines (salle)'],['bands','Élastiques'],['box','Box, banc ou marche'],['rope','Corde à sauter']];
 const recount=w=>{w.km=w.sessions.filter(s=>s.type!=='RACE').reduce((a,s)=>a+s.km,0); w.min=w.sessions.reduce((a,s)=>a+(s.min||0)+(s.strength?.min||0),0)};
 function regenerate(anchor){
@@ -1412,7 +1447,7 @@ function vObj(){
   ${adaptCard()}
   <p class="mute">Douleur à la poitrine, malaise, maladie cardiaque, grossesse ou blessure en cours : vois un médecin avant de commencer. Cette application ne remplace ni un médecin ni un entraîneur.</p>
   <button data-act="demo">${demo?'Quitter l’exemple':'Voir un exemple'}</button>
-  <p class="mute">Version 15</p>`;
+  <p class="mute">Version 16</p>`;
 }
 
 function verdict(f){
@@ -1482,6 +1517,7 @@ function vTrack(){
   ${rows.map((r,i)=>{const x=i*bw, h=v=>v/max*110, w=Math.min(bw*0.36,22);return `<rect x="${x+bw/2-w}" y="${125-h(r.plan)}" width="${w}" height="${h(r.plan)}" style="fill:var(--line)"/><rect x="${x+bw/2}" y="${125-h(r.done)}" width="${w}" height="${h(r.done)}" style="fill:var(--accent)"/><text x="${x+bw/2}" y="140" text-anchor="middle">${fr(r.st,{day:'numeric',month:'numeric'})}</text>${r.done?`<text x="${x+bw/2+w/2}" y="${121-h(r.done)}" text-anchor="middle">${Math.round(r.done)}</text>`:''}`}).join('')}</svg><p class="mute">Gris : prévu. Bleu : réalisé.</p></div>
   <h2>Charge d’entraînement</h2><div class="card"><table><tr><th>Semaine du</th><th>Km faits</th><th>Charge</th></tr>${rows.slice().reverse().map(r=>`<tr><td>${fr(r.st,{day:'numeric',month:'short'})}</td><td>${n1(r.done)}</td><td>${r.load||'0'}</td></tr>`).join('')}</table><p class="mute">Charge = effort ressenti × minutes (méthode de Foster). Surveille les hausses brutales.</p></div>`}
   ${races.length?`<h2>Ton niveau, course par course</h2><div class="card"><table><tr><th>Date</th><th>Course</th><th>Indice VDOT</th></tr>${races.map(r=>`<tr><td>${fr(r.date,{day:'numeric',month:'short',year:'2-digit'})}</td><td>${n1(r.km)} km${r.dplus?' (D+ '+r.dplus+')':''} en ${showT(r.s)}</td><td class="num">${n1(E.vdot(r.km*E.hill(r.km,r.dplus),r.s))}</td></tr>`).join('')}</table></div>`:''}
+  ${weekReview()}
   ${progCard()}
   <h2>Sauvegarde</h2><div class="card"><p class="mute">Tes données restent sur ce téléphone${stored?'':' (ce navigateur refuse l’enregistrement : copie ta sauvegarde)'}. Copie ce texte pour les garder ou les transférer.</p><textarea id="bk" rows="3" placeholder="Colle ici une sauvegarde pour la restaurer"></textarea><div class="row" style="justify-content:flex-start;margin-top:8px"><button data-act="export">Copier ma sauvegarde</button><button data-act="import">Restaurer</button><button data-act="wipe">${open==='wipe'?'Confirmer : tout effacer':'Tout effacer'}</button></div><p class="mute" id="bkm" role="status"></p></div>`;
 }
