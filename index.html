@@ -460,9 +460,9 @@ function applyMid(weeks,mids,ctx){
         }
       });
     }
-    const ps=ctx.predict?ctx.predict(m.km):null, pace=ps?ps/m.km:ctx.fallbackPace;
+    const tgt=m.t>0&&m.t/m.km>150&&m.t/m.km<900?m.t:null, ps=tgt||(ctx.predict?ctx.predict(m.km):null), pace=ps?ps/m.km:ctx.fallbackPace;
     W[wi].sessions.push({date:m.date,type:'RACE',title:name,km:m.km,pace,mid:true,min:ps?Math.round(ps/60):Math.round(m.km*pace/60),
-      detail:`Course intermédiaire. Prends-la comme un test : départ prudent, et note ton résultat ensuite pour affiner ton plan.${ps?` Temps estimé aujourd’hui : environ ${E.fmtT(ps)}.`:''}`});
+      detail:`Course intermédiaire. Prends-la comme un test : départ prudent, et note ton résultat ensuite pour affiner ton plan.${ps?(tgt?` Temps visé : ${E.fmtT(ps)}, soit ${E.fmtP(pace)} /km.`:` Temps estimé aujourd’hui : environ ${E.fmtT(ps)}.`):''}`});
     W[wi].sessions.sort((a,b)=>a.date<b.date?-1:1);
   }
   W.forEach(wkRecount);
@@ -1196,7 +1196,7 @@ function cleanV8(x){
   const l=x.loc; if(l&&isFinite(l.lat)&&isFinite(l.lon)&&Math.abs(l.lat)<=90&&Math.abs(l.lon)<=180)o.loc={name:String(l.name||'').slice(0,80),lat:+(+l.lat).toFixed(2),lon:+(+l.lon).toFixed(2)};
   if(x.check&&typeof x.check==='object')for(const k of Object.keys(x.check))if(/^[ab]\d{1,2}$/.test(k))o.check[k]=1;
   const j=x.jj; if(j&&typeof j==='object'){o.jj={t:String(j.t||'').slice(0,12),gel:+j.gel>=10&&+j.gel<=60?+j.gel:25,slopes:null,gname:''}; if(Array.isArray(j.slopes)&&j.slopes.length<=120&&j.slopes.every(q=>+q>=0.5&&+q<=1.5)){o.jj.slopes=j.slopes.map(Number);o.jj.gname=String(j.gname||'').slice(0,40)}}
-  o.mid=(Array.isArray(x.mid)?x.mid:[]).slice(0,12).filter(m=>m&&DATE8.test(m.date)&&+m.km>=1.5&&+m.km<=100).map(m=>({id:String(m.id||'').replace(/[^a-z0-9]/gi,'').slice(0,12)||Date.now().toString(36),date:m.date,km:+m.km,name:String(m.name||'Course').slice(0,40)}));
+  o.mid=(Array.isArray(x.mid)?x.mid:[]).slice(0,12).filter(m=>m&&DATE8.test(m.date)&&+m.km>=1.5&&+m.km<=100).map(m=>({id:String(m.id||'').replace(/[^a-z0-9]/gi,'').slice(0,12)||Date.now().toString(36),date:m.date,km:+m.km,name:String(m.name||'Course').slice(0,40),...(+m.t>0&&+m.t/+m.km>150&&+m.t/+m.km<900?{t:Math.round(+m.t)}:{})}));
   return o;
 }
 
@@ -1334,8 +1334,8 @@ function cleanSplits(u){
 function midCard(){
   const ms=(S.mid||[]).slice().sort((a,b)=>a.date<b.date?-1:1);
   return `<h2>Courses intermédiaires</h2><div class="card"><p class="mute">Une course d’entraînement avant la course finale : le plan allège les jours autour, ajoute la récupération et s’en sert comme test.</p>
-  ${ms.length?`<table>${ms.map(m=>`<tr><td>${fr(m.date,{day:'numeric',month:'short',year:'2-digit'})}</td><td>${esc(m.name)}, ${n1(m.km)} km</td><td><button class="small" data-mid="del:${m.id}" aria-label="Supprimer ${esc(m.name)}">✕</button></td></tr>`).join('')}</table>`:''}
-  <div class="grid" style="margin-top:10px"><label>Nom<input id="mid-n" placeholder="ex. 10 km de ma ville"></label>${num('mid-k','Distance (km)','','step="0.1" min="1.5" max="100"')}<label>Date<input id="mid-d" type="date" min="${TODAY}"></label></div>
+  ${ms.length?`<table>${ms.map(m=>`<tr><td>${fr(m.date,{day:'numeric',month:'short',year:'2-digit'})}</td><td>${esc(m.name)}, ${n1(m.km)} km</td><td><button class="small" data-mid="del:${m.id}" aria-label="Supprimer ${esc(m.name)}">✕</button></td></tr><tr><td colspan="3"><div class="row" style="flex-wrap:nowrap"><input id="mid-e-${m.id}" value="${m.t?showT(m.t):''}" placeholder="Temps visé h:mm:ss" aria-label="Temps visé pour ${esc(m.name)}" style="flex:1"><button class="small" data-mid="set:${m.id}">Enregistrer le temps</button></div></td></tr>`).join('')}</table>`:''}
+  <div class="grid" style="margin-top:10px"><label>Nom<input id="mid-n" placeholder="ex. 10 km de ma ville"></label>${num('mid-k','Distance (km)','','step="0.1" min="1.5" max="100"')}<label>Date<input id="mid-d" type="date" min="${TODAY}"></label><label>Temps visé (facultatif)<input id="mid-t" placeholder="h:mm:ss"></label></div><p class="mute">Sans temps visé, l’application utilise ta prévision actuelle pour cette distance.</p>
   <button data-mid="add">Ajouter la course</button></div>`;
 }
 function midClick(d,b){
@@ -1343,7 +1343,12 @@ function midClick(d,b){
   if(a==='add'){const km=+$('mid-k').value,date=$('mid-d').value,name=($('mid-n').value||'').trim().slice(0,40)||`Course ${n1(km)} km`;
     if(!(km>=1.5&&km<=100&&/^\d{4}-\d\d-\d\d$/.test(date)&&date>=TODAY)){alertMsg(b,'Indique une distance (au moins 1,5 km) et une date à venir.');return false}
     if(S.P.raceDate&&date>=S.P.raceDate){alertMsg(b,'La course intermédiaire doit avoir lieu avant la course finale.');return false}
-    S.mid=[...(S.mid||[]),{id:Date.now().toString(36),date,km,name}].slice(-12)}
+    const tv=($('mid-t').value||'').trim(), t=tv?parseT(tv):null;
+    if(tv&&!(t&&t/km>150&&t/km<900)){alertMsg(b,'Temps visé impossible : écris-le en h:mm:ss, par exemple 49:30 pour 10 km.');return false}
+    S.mid=[...(S.mid||[]),{id:Date.now().toString(36),date,km,name,...(t?{t:Math.round(t)}:{})}].slice(-12)}
+  else if(a==='set'){const m=(S.mid||[]).find(x=>x.id===id); if(!m)return true; const tv=($('mid-e-'+id)?.value||'').trim();
+    if(!tv){delete m.t}
+    else{const t=parseT(tv); if(!(t&&t/m.km>150&&t/m.km<900)){alertMsg(b,'Écris le temps en h:mm:ss, par exemple 49:30 pour 10 km.');return false} m.t=Math.round(t)}}
   else if(a==='del'){S.mid=(S.mid||[]).filter(m=>m.id!==id)}
   else if(a==='res'){const m=(S.mid||[]).find(x=>x.id===id), s=parseT($('mid-t-'+id)?.value||'');
     if(!m||!(s&&s/m.km>150&&s/m.km<900)){alertMsg(b,'Écris le temps en h:mm:ss.');return false}
@@ -1407,7 +1412,7 @@ function vObj(){
   ${adaptCard()}
   <p class="mute">Douleur à la poitrine, malaise, maladie cardiaque, grossesse ou blessure en cours : vois un médecin avant de commencer. Cette application ne remplace ni un médecin ni un entraîneur.</p>
   <button data-act="demo">${demo?'Quitter l’exemple':'Voir un exemple'}</button>
-  <p class="mute">Version 14</p>`;
+  <p class="mute">Version 15</p>`;
 }
 
 function verdict(f){
