@@ -545,7 +545,7 @@ Object.assign(E,{slopeFactor,adaptation,applyAdapt,applyMid,progress,records,spl
 (()=>{
 const KEY='foulee-v1', $=id=>document.getElementById(id);
 const now=new Date(), TODAY=new Date(now-now.getTimezoneOffset()*60000).toISOString().slice(0,10);
-const blank=()=>({P:{goalKm:10,goalS:null,raceDate:'',hours:4,days:3,longDay:6,curKm:15,curLong:7,age:null,hrmax:null,strength:true,goalDplus:null,gear:[],avail:{},weekDays:[1,3,6]},races:[],log:{},runs:[],custom:[],route:null,plan:null,adapt:true,loc:null,swaps:[],runHour:8,check:{},jj:null,mid:[]});
+const blank=()=>({P:{goalKm:10,goalS:null,raceDate:'',hours:4,days:3,longDay:6,curKm:15,curLong:7,age:null,hrmax:null,strength:true,goalDplus:null,gear:[],avail:{},weekDays:[1,3,6]},races:[],log:{},runs:[],custom:[],route:null,plan:null,adapt:true,loc:null,swaps:[],runHour:8,check:{},jj:null,mid:[],form:'normal'});
 let S=blank(), tab='obj', wk=0, demo=false, open=null, msg='', stored=true;
 try{const x=JSON.parse(localStorage.getItem(KEY)); if(x&&x.P) S={...blank(),...x,P:{...blank().P,...x.P}}; if(!x.P.weekDays)S.P.weekDays=E.usualDays({...S.P,weekDays:null});
   for(const a of Object.values(S.P.avail||{}))if(a.n!=null&&!a.days)a.days=a.n>=2?E.usualDays({...S.P,weekDays:null,days:a.n}):a.n===1?[S.P.longDay]:[];}catch(e){stored=false}
@@ -816,7 +816,10 @@ document.addEventListener('change',ev=>{
 
 /* Ma séance : séances personnalisées, guidées à la voix à l'allure près */
 const UNITS_STEADY=[['km','km'],['min','min']], UNITS_WORK=[['m','m'],['km','km'],['min','min'],['s','s']], UNITS_REST=[['s','s'],['min','min'],['m','m']];
-const LABELS=['Échauffement','Effort','Récupération','Retour au calme'];
+const LABELS=['Échauffement','Effort','Récupération','Retour au calme','Footing facile','Marche','Côte','Ligne droite'];
+const NEWK=['loop','prog','ladder','strides','hills','walk','easy'];
+const cl=(x,a,b)=>Math.min(b,Math.max(a,x));
+const ladderList=b=>String(b.list||'').split(/[,; ]+/).map(Number).filter(x=>x>0);
 let B=null, bmsg='';
 const lvl=()=>{const v=E.currentVdot(S.races,TODAY);return v?E.paces(v):null};
 const paceIn=s=>{const t=String(s??'').trim(); if(!t)return null; if(!/^\d{1,2}:\d{1,2}$/.test(t))return NaN; const v=parseT(t); return v>=150&&v<=720?v:NaN};
@@ -825,6 +828,9 @@ const mkStep=(name,by,val,pace,tol)=>{const o={name,...unitOf(by,val)}; if(pace)
 function toSteps(c){
   const out=[];
   c.blocks.forEach(b=>{
+    if(b.t==='loop'){const n=+b.n||1; for(let i=1;i<=n;i++)(b.blocks||[]).forEach(c=>out.push(mkStep(`${c.label} ${i} sur ${n}`,c.by,c.val,paceIn(c.pace),+c.tol||5))); return}
+    if(b.t==='prog'){const k=Math.max(2,+b.parts||4),p1=paceIn(b.pace),p2=paceIn(b.pace2); for(let i=0;i<k;i++){const p=p1&&p2?Math.round(p1+(p2-p1)*i/(k-1)):(p1||p2||null); out.push(mkStep(`Progressif ${i+1} sur ${k}`,b.by,+(b.val/k).toFixed(3),p,+b.tol||8))} return}
+    if(b.t==='ladder'){const l=ladderList(b),wp=paceIn(b.pace),rp=paceIn(b.rpace); l.forEach((v,i)=>{out.push(mkStep(`Effort ${i+1} sur ${l.length}`,b.by,v,wp,+b.tol||5)); if(i<l.length-1)out.push(mkStep('Récupération',b.rby,b.rval,rp,+b.tol||5))}); return}
     if(b.t==='rep'){
       const wp=paceIn(b.pace), rp=paceIn(b.rpace), name=b.label||'Effort';
       for(let i=1;i<=b.n;i++){
@@ -845,8 +851,37 @@ function check(c){
   if(!c.name.trim())return 'Donne un nom à ta séance.';
   if(!c.blocks.length)return 'Ajoute au moins un bloc.';
   let steps=0;
+  const cs=(b,w)=>{
+    if(!(b.val>0))return w+'indique une durée ou une distance.';
+    if(b.by==='m'&&b.val>50000||b.by==='km'&&b.val>60||b.by==='min'&&b.val>360||b.by==='s'&&b.val>3600)return w+'la valeur est trop grande.';
+    if(Number.isNaN(paceIn(b.pace)))return w+'écris l’allure ainsi : 5:30 (minutes:secondes par km, entre 2:30 et 12:00).';
+    if(!(b.tol>=2&&b.tol<=60))return w+'la marge doit être entre 2 et 60 secondes par km.';
+    return null;
+  };
   for(const [i,b] of c.blocks.entries()){
     const w=`Bloc ${i+1} : `;
+    if(b.t==='loop'){
+      if(!(b.n>=1&&b.n<=30))return w+'le nombre de tours doit être entre 1 et 30.';
+      if(!(b.blocks&&b.blocks.length>=1&&b.blocks.length<=8))return w+'la boucle doit contenir de 1 à 8 blocs.';
+      for(const [j,x] of b.blocks.entries()){const e=cs(x,`${w}bloc ${j+1} de la boucle : `); if(e)return e}
+      steps+=b.n*b.blocks.length; continue;
+    }
+    if(b.t==='prog'){
+      if(!(b.parts>=2&&b.parts<=12))return w+'le nombre de paliers doit être entre 2 et 12.';
+      const e=cs({...b,pace:b.pace},w); if(e)return e;
+      if(!b.pace||!b.pace2||Number.isNaN(paceIn(b.pace2)))return w+'indique l’allure de départ et l’allure d’arrivée, par exemple 6:30 puis 5:15.';
+      steps+=+b.parts; continue;
+    }
+    if(b.t==='ladder'){
+      const l=ladderList(b);
+      if(l.length<2||l.length>20)return w+'écris de 2 à 20 valeurs séparées par des virgules, par exemple 200,400,600.';
+      if(l.some(v=>b.by==='m'&&v>50000||b.by==='km'&&v>60||b.by==='min'&&v>360||b.by==='s'&&v>3600))return w+'une valeur est trop grande.';
+      if(Number.isNaN(paceIn(b.pace)))return w+'écris l’allure ainsi : 4:40.';
+      if(!(b.tol>=2&&b.tol<=60))return w+'la marge doit être entre 2 et 60 secondes par km.';
+      if(!(b.rval>0))return w+'indique la durée de la récupération.';
+      if(Number.isNaN(paceIn(b.rpace)))return w+'allure de récupération : écris 6:30 ou laisse vide.';
+      steps+=l.length*2-1; continue;
+    }
     if(!(b.val>0))return w+'indique une durée ou une distance.';
     if(b.by==='m'&&b.val>50000||b.by==='km'&&b.val>60||b.by==='min'&&b.val>360||b.by==='s'&&b.val>3600)return w+'la valeur est trop grande.';
     if(Number.isNaN(paceIn(b.pace)))return w+'écris l’allure ainsi : 5:30 (minutes:secondes par km, entre 2:30 et 12:00).';
@@ -862,6 +897,7 @@ function check(c){
 }
 const fmt=p=>p?E.fmtP(p):'';
 function tpl(k){
+  const x8=tpl8(k); if(x8)return x8;
   const pc=lvl(), e=pc?fmt((pc.E[0]+pc.E[1])/2):'6:00', M=pc?fmt(pc.M):'5:30', T=pc?fmt(pc.T):'5:00', I=pc?fmt(pc.I):'4:40', Rp=pc?fmt(pc.R):'4:20';
   const warm={t:'steady',label:'Échauffement',by:'min',val:10,pace:e,tol:20}, cool={t:'steady',label:'Retour au calme',by:'min',val:10,pace:e,tol:20};
   const rep=(n,by,val,pace,rval,tol)=>({t:'rep',label:'Effort',n,by,val,pace,tol,rby:'s',rval,rpace:''});
@@ -882,7 +918,11 @@ function startCustom(c){
 }
 function customClick(d){
   const a=d.cu; bmsg='';
-  if(a==='tpl'){B=tpl(d.k);B=copy(B);B.id=null}
+  if(a==='add'&&NEWK.includes(d.k)){B.blocks.push(newBlock(d.k))}
+  else if(a==='cadd'){const b=B.blocks[+d.i]; if(b&&b.blocks&&b.blocks.length<8){const p=pz(); b.blocks.push(d.k==='recup'?ST('Récupération','s',60,p.Es,30):ST('Effort','m',400,p.I,5))}}
+  else if(a==='cdel'){const b=B.blocks[+d.i]; if(b&&b.blocks)b.blocks.splice(+d.j,1)}
+  else if(a==='cup'||a==='cdown'){const b=B.blocks[+d.i]; if(b&&b.blocks){const x=+d.j,y=a==='cup'?x-1:x+1; if(y>=0&&y<b.blocks.length)[b.blocks[x],b.blocks[y]]=[b.blocks[y],b.blocks[x]]}}
+  else if(a==='tpl'){B=tpl(d.k);B=copy(B);B.id=null}
   else if(a==='edit'){B=copy(S.custom.find(c=>c.id===d.id))}
   else if(a==='cancel'){B=null}
   else if(a==='add'){
@@ -913,6 +953,7 @@ const sel=(id,bp,list,v)=>`<select id="${id}" data-b="${bp}">${list.map(x=>{cons
 function blockForm(b,i){
   const p=`blocks.${i}.`, id=f=>`b-${i}-${f}`;
   const ctl=`<span><button class="small" data-cu="up" data-i="${i}" aria-label="Monter le bloc ${i+1}">↑</button> <button class="small" data-cu="down" data-i="${i}" aria-label="Descendre le bloc ${i+1}">↓</button> <button class="small" data-cu="del" data-i="${i}">Supprimer</button></span>`;
+  { const f8=blockForm8(b,i,ctl); if(f8)return f8; }
   if(b.t==='rep') return `<div class="card"><div class="row"><h3>Répétitions</h3>${ctl}</div><div class="grid">
     <label>Nombre de répétitions<input id="${id('n')}" type="number" inputmode="numeric" data-b="${p}n" value="${b.n}" min="1" max="30"></label>
     <label>Marge (± s/km)<input id="${id('tol')}" type="number" inputmode="numeric" data-b="${p}tol" value="${b.tol}" min="2" max="60"></label>
@@ -941,7 +982,7 @@ function vPerso(){
     <p class="mute" id="b-est">${estText(B)}</p></div>
     ${B.blocks.map(blockForm).join('')}
     <div class="card"><p class="mute">Ajouter un bloc</p><div class="row" style="justify-content:flex-start">
-    <button class="small" data-cu="add" data-k="warm">Échauffement</button><button class="small" data-cu="add" data-k="steady">Allure fixe</button><button class="small" data-cu="add" data-k="rep">Répétitions</button><button class="small" data-cu="add" data-k="cool">Retour au calme</button></div></div>
+    <button class="small" data-cu="add" data-k="warm">Échauffement</button><button class="small" data-cu="add" data-k="steady">Allure fixe</button><button class="small" data-cu="add" data-k="rep">Répétitions</button><button class="small" data-cu="add" data-k="cool">Retour au calme</button><button class="small" data-cu="add" data-k="loop">Boucle</button><button class="small" data-cu="add" data-k="prog">Progressif</button><button class="small" data-cu="add" data-k="ladder">Pyramide</button><button class="small" data-cu="add" data-k="strides">Lignes droites</button><button class="small" data-cu="add" data-k="hills">Côtes</button><button class="small" data-cu="add" data-k="easy">Footing facile</button><button class="small" data-cu="add" data-k="walk">Marche</button></div></div>
     <button class="main" data-cu="saverun">Enregistrer et lancer</button><div class="grid" style="margin-top:8px"><button data-cu="save">Enregistrer</button><button data-cu="cancel">Annuler</button></div>
     <p class="mute">Marge : écart d’allure toléré avant que la voix te corrige. Le GPS doit rester actif, écran allumé.</p>`;
   return `${head}${refs}
@@ -949,7 +990,124 @@ function vPerso(){
     <button class="main" data-cu="run" data-id="${c.id}">Lancer avec la voix</button>
     <div class="row" style="margin-top:8px;justify-content:flex-start"><button class="small" data-cu="edit" data-id="${c.id}">Modifier</button><button class="small" data-cu="delsession" data-id="${c.id}">${open==='dc'+c.id?'Confirmer la suppression':'Supprimer'}</button></div></div>`).join(''):'<div class="card"><p class="mute">Aucune séance pour l’instant. Pars d’un modèle ci-dessous.</p></div>'}
   <h2>Créer une séance</h2><div class="card"><div class="row" style="justify-content:flex-start">
-    <button class="small" data-cu="tpl" data-k="steady">Allure constante</button><button class="small" data-cu="tpl" data-k="r400">6 × 400 m</button><button class="small" data-cu="tpl" data-k="r1000">5 × 1000 m</button><button class="small" data-cu="tpl" data-k="seuil">Seuil 3 × 10 min</button><button class="small" data-cu="tpl" data-k="empty">Séance vide</button></div></div>`;
+    <button class="small" data-cu="tpl" data-k="steady">Allure constante</button><button class="small" data-cu="tpl" data-k="r400">6 × 400 m</button><button class="small" data-cu="tpl" data-k="r1000">5 × 1000 m</button><button class="small" data-cu="tpl" data-k="seuil">Seuil 3 × 10 min</button><button class="small" data-cu="tpl" data-k="empty">Séance vide</button></div></div>${libCard()}`;
+}
+
+/* ---------- version 16 : blocs « Scratch », bibliothèque adaptée à la forme ---------- */
+function cleanBlock(b){
+  const pc=p=>/^\d{1,2}:\d{1,2}$/.test(p)?p:'', by=(v,l,d)=>l.includes(v)?v:d, st=(c)=>({t:'steady',label:LABELS.includes(c.label)?c.label:'Effort',by:by(c.by,['km','m','min','s'],'min'),val:+c.val||0,pace:pc(c.pace),tol:+c.tol||5});
+  if(b.t==='loop')return {t:'loop',label:'Boucle',n:+b.n||1,blocks:(Array.isArray(b.blocks)?b.blocks:[]).slice(0,8).map(st)};
+  if(b.t==='prog')return {t:'prog',label:'Progressif',by:by(b.by,['km','m','min'],'km'),val:+b.val||0,parts:+b.parts||4,pace:pc(b.pace),pace2:pc(b.pace2),tol:+b.tol||8};
+  if(b.t==='ladder')return {t:'ladder',label:'Effort',list:String(b.list||'').replace(/[^0-9.,; ]/g,'').slice(0,80),by:by(b.by,['m','km','min','s'],'m'),pace:pc(b.pace),tol:+b.tol||5,rby:by(b.rby,['s','min','m'],'s'),rval:+b.rval||0,rpace:pc(b.rpace)};
+  return {t:b.t==='rep'?'rep':'steady',label:LABELS.includes(b.label)?b.label:'Effort',by:by(b.by,['km','m','min','s'],'min'),val:+b.val||0,pace:pc(b.pace),tol:+b.tol||5,
+    n:+b.n||1,rby:by(b.rby,['s','min','m'],'s'),rval:+b.rval||0,rpace:pc(b.rpace)};
+}
+function prof(){
+  const act=E.actuals(S.log,TODAY), wk=act.weekKm??(+S.P.curKm||20), lg=act.full&&act.longest?act.longest:Math.max(+S.P.curLong||6,act.longest||0);
+  const lv=wk<20?0:wk<40?1:2, form=S.form==='tired'||S.form==='fresh'?S.form:'normal';
+  return {wk,lg,lv,form,f:form==='tired'?0.8:form==='fresh'?1.1:1,slow:form==='tired'?1.03:1};
+}
+function pz(){
+  const pc=lvl(), q=prof(), sl=x=>fmt(Math.round(x*q.slow));
+  if(!pc)return {E:'6:30',Es:'7:00',M:'5:50',H:'5:35',T:'5:20',I:'4:50',R:'4:30',G:'5:30'};
+  const gp=S.P.goalS&&S.P.goalKm?S.P.goalS/S.P.goalKm:pc.M;
+  return {E:fmt(Math.round((pc.E[0]+pc.E[1])/2)),Es:fmt(Math.round(pc.E[0])),M:sl(pc.M),H:sl((pc.M+pc.T)/2),T:sl(pc.T),I:sl(pc.I),R:sl(pc.R),G:sl(gp)};
+}
+const ST=(label,by,val,pace,tol=20)=>({t:'steady',label,by,val,pace,tol});
+const RP=(n,by,val,pace,rval,tol=5,rby='s',label='Effort')=>({t:'rep',label,n,by,val,pace,tol,rby,rval,rpace:''});
+const hf=x=>Math.max(0.5,Math.round(x*2)/2);
+function tpl8(k){
+  const q=prof(),p=pz(),{lv,f}=q, c3=(a,b,c)=>[a,b,c][lv], n=(a,b,c)=>Math.max(1,Math.round(c3(a,b,c)*f));
+  const warm=m=>ST('Échauffement','min',m,p.E), cool=m=>ST('Retour au calme','min',m,p.E);
+  const easyKm=hf(cl(q.wk*0.2,3,12)*f);
+  const longKm=Math.max(5,Math.min(q.lg*1.1,q.lg*{tired:0.8,normal:1,fresh:1.05}[q.form]));
+  const gk=+S.P.goalKm||10;
+  switch(k){
+    case 'easy':return {name:'Footing facile',blocks:[ST('Footing facile','km',easyKm,p.E,25)]};
+    case 'recup':return {name:'Récupération active',blocks:[ST('Footing facile','min',Math.round(c3(20,25,30)*f/5)*5||15,p.Es,30)]};
+    case 'longue':return {name:'Sortie longue',blocks:[ST('Footing facile','km',hf(longKm),p.E,25)]};
+    case 'longue_fin':{const L=hf(Math.max(8,longKm)),fast=hf(L*0.25);return {name:'Longue avec fin rapide',blocks:[ST('Footing facile','km',hf(L-fast),p.E,25),ST('Effort','km',fast,p.M,8)]}}
+    case 'progressif':return {name:'Footing progressif',blocks:[{t:'prog',label:'Progressif',by:'km',val:easyKm+2,parts:5,pace:p.Es,pace2:p.M,tol:10},cool(5)]};
+    case 'strides':return {name:'Footing et lignes droites',blocks:[ST('Footing facile','km',easyKm,p.E,25),RP(n(6,8,10),'s',20,p.R,60,10,'s','Ligne droite'),cool(5)]};
+    case 'tempo':return {name:'Tempo continu',blocks:[warm(15),ST('Effort','min',Math.round(c3(15,20,30)*f),p.T,5),cool(10)]};
+    case 'cruise':return {name:'Seuil par kilomètre',blocks:[warm(15),RP(n(4,5,6),'km',1,p.T,60),cool(10)]};
+    case 'allure_sem':return {name:'Allure semi-marathon',blocks:[warm(15),RP(Math.max(2,n(2,3,3)),'km',c3(3,4,5),p.H,120,6),cool(10)]};
+    case 'vma3':return {name:'VMA 3 minutes',blocks:[warm(15),RP(n(4,5,6),'min',3,p.I,120),cool(10)]};
+    case 'vma3030':return {name:'VMA 30-30',blocks:[warm(15),RP(n(8,10,12),'s',30,p.I,30,4),cool(10)]};
+    case 'pyramide':return {name:'Pyramide',blocks:[warm(15),{t:'ladder',label:'Effort',list:['200,400,600,400,200','200,400,600,800,600,400,200','400,800,1200,800,400'][lv],by:'m',pace:p.I,tol:5,rby:'s',rval:90,rpace:''},cool(10)]};
+    case 'echelle':return {name:'Échelle en minutes',blocks:[warm(15),{t:'ladder',label:'Effort',list:['1,2,3,2,1','1,2,3,4,3,2,1','2,3,4,5,4,3,2'][lv],by:'min',pace:p.T,tol:5,rby:'s',rval:60,rpace:''},cool(10)]};
+    case 'cotes':return {name:'Côtes courtes',blocks:[warm(15),RP(n(6,8,10),'s',30,'',90,15,'s','Côte'),cool(10)]};
+    case 'fartlek':return {name:'Fartlek 1 minute vite',blocks:[warm(10),{t:'loop',label:'Boucle',n:n(5,6,8),blocks:[ST('Effort','min',1,p.I,6),ST('Récupération','s',90,p.Es,30)]},cool(10)]};
+    case 'fartlek2':return {name:'Fartlek mixte',blocks:[warm(10),{t:'loop',label:'Boucle',n:Math.max(2,n(3,4,5)),blocks:[ST('Effort','min',2,p.T,6),ST('Récupération','min',1,p.Es,30),ST('Effort','s',30,p.I,6),ST('Récupération','s',90,p.Es,30)]},cool(10)]};
+    case 'spec':{const sp=gk<=7?[n(4,5,6),1,120]:gk<=15?[n(3,4,5),2,90]:gk<=30?[Math.max(2,n(2,3,3)),c3(3,4,5),120]:[Math.max(2,n(2,2,3)),c3(4,5,6),90];
+      return {name:`Allure objectif ${String(gk).replace('.',',').slice(0,5)} km`,blocks:[warm(15),RP(sp[0],'km',sp[1],p.G,sp[2],5),cool(10)]}}
+    case 'test30':return {name:'Test 30 minutes',blocks:[warm(15),ST('Effort','min',30,'',10),cool(10)]};
+  }
+  return null;
+}
+const LIB=[
+ ['Endurance et récupération',[['easy','Footing facile','Allure où tu peux parler. Distance d’après ton kilométrage.'],['recup','Récupération active','Très lent, pour le lendemain d’une séance dure.'],['progressif','Footing progressif','L’allure monte doucement jusqu’à l’allure marathon.'],['strides','Footing et lignes droites','Footing puis des accélérations de 20 secondes pour le geste.']]],
+ ['Sorties longues',[['longue','Sortie longue','Jamais plus de 10 % au-dessus de ta plus longue sortie récente.'],['longue_fin','Longue avec fin rapide','Le dernier quart à allure marathon.']]],
+ ['Seuil et allure course',[['tempo','Tempo continu','Une longue portion à l’allure seuil.'],['cruise','Seuil par kilomètre','Des kilomètres au seuil, récupération courte.'],['allure_sem','Allure semi-marathon','Blocs entre l’allure marathon et le seuil.'],['spec','Allure de ton objectif','Blocs à l’allure de ta course, adaptés à sa distance.']]],
+ ['Vitesse et VMA',[['vma3','VMA 3 minutes','Efforts de 3 minutes à allure VO2max.'],['vma3030','VMA 30-30','30 secondes vite, 30 secondes lent.'],['pyramide','Pyramide','Distances qui montent puis redescendent.'],['echelle','Échelle en minutes','Durées qui montent puis redescendent, au seuil.'],['cotes','Côtes courtes','Efforts de 30 secondes en montée, redescente en trottinant.']]],
+ ['Jeux d’allure',[['fartlek','Fartlek 1 minute vite','1 minute rapide, 1 min 30 lent, en boucle.'],['fartlek2','Fartlek mixte','Quatre allures différentes en boucle.']]],
+ ['Évaluation',[['test30','Test 30 minutes','30 minutes à effort maximal régulier : ton allure moyenne donne un repère de seuil.']]],
+];
+function newBlock(k){
+  const p=pz();
+  switch(k){
+    case 'loop':return {t:'loop',label:'Boucle',n:4,blocks:[ST('Effort','m',400,p.I,5),ST('Récupération','s',60,p.Es,30)]};
+    case 'prog':return {t:'prog',label:'Progressif',by:'km',val:5,parts:5,pace:p.Es,pace2:p.M,tol:10};
+    case 'ladder':return {t:'ladder',label:'Effort',list:'200,400,600,400,200',by:'m',pace:p.I,tol:5,rby:'s',rval:90,rpace:''};
+    case 'strides':return RP(6,'s',20,p.R,60,10,'s','Ligne droite');
+    case 'hills':return RP(8,'s',30,'',90,15,'s','Côte');
+    case 'walk':return ST('Marche','min',2,'',30);
+    case 'easy':return ST('Footing facile','km',3,p.E,25);
+  }
+}
+const FORMS=[['tired','Fatigué : séances allégées'],['normal','Normal'],['fresh','En forme : un peu plus']];
+function libCard(){
+  const q=prof(), lvn=['débutant','intermédiaire','avancé'][q.lv];
+  return `<h2>Séances types</h2><div class="card"><p class="mute">Les distances, les répétitions et les allures sont calculées pour toi : tes dernières courses, ton kilométrage (${Math.round(q.wk)} km par semaine, niveau ${lvn}) et ta sortie la plus longue (${n1(q.lg)} km).</p>
+  <label>Ma forme aujourd’hui<select id="pf">${FORMS.map(([k,l])=>`<option value="${k}" ${k===q.form?'selected':''}>${l}</option>`).join('')}</select></label></div>
+  ${LIB.map(([cat,list])=>`<h3>${cat}</h3>${list.map(([k,name,why])=>{const t=tpl8(k);return `<div class="card"><div class="row"><b>${esc(name)}</b><button class="small" data-cu="tpl" data-k="${k}">Utiliser</button></div><p class="mute">${esc(why)}<br>${estText(t)}</p></div>`}).join('')}`).join('')}`;
+}
+document.addEventListener('change',ev=>{if(ev.target.id==='pf'){S.form=ev.target.value;save();render()}});
+
+/* formulaire des nouveaux blocs */
+function loopChild(c,i,j){
+  const p=`blocks.${i}.blocks.${j}.`, id=f=>`b-${i}-${j}-${f}`;
+  return `<div class="card" style="background:var(--bg)"><div class="row"><b>${esc(c.label)}</b><span><button class="small" data-cu="cup" data-i="${i}" data-j="${j}" aria-label="Monter">↑</button> <button class="small" data-cu="cdown" data-i="${i}" data-j="${j}" aria-label="Descendre">↓</button> <button class="small" data-cu="cdel" data-i="${i}" data-j="${j}" aria-label="Retirer ce bloc">✕</button></span></div><div class="grid">
+   <label>Type${sel(id('label'),p+'label',LABELS,c.label)}</label>
+   <label>Allure (m:ss /km)<input id="${id('pace')}" data-b="${p}pace" value="${esc(c.pace)}" placeholder="facultatif" inputmode="numeric"></label>
+   <label>Valeur<input id="${id('val')}" type="number" inputmode="decimal" data-b="${p}val" value="${c.val}" min="0.1" step="any"></label>
+   <label>Unité${sel(id('by'),p+'by',UNITS_WORK,c.by)}</label>
+   <label>Marge (± s/km)<input id="${id('tol')}" type="number" inputmode="numeric" data-b="${p}tol" value="${c.tol}" min="2" max="60"></label></div></div>`;
+}
+function blockForm8(b,i,ctl){
+  const p=`blocks.${i}.`, id=f=>`b-${i}-${f}`;
+  if(b.t==='loop')return `<div class="card"><div class="row"><h3>Boucle ×${esc(b.n)}</h3>${ctl}</div>
+   <label>Nombre de tours<input id="${id('n')}" type="number" inputmode="numeric" data-b="${p}n" value="${b.n}" min="1" max="30"></label>
+   ${b.blocks.map((c,j)=>loopChild(c,i,j)).join('')}
+   <div class="row" style="justify-content:flex-start"><button class="small" data-cu="cadd" data-i="${i}" data-k="effort">+ Effort</button><button class="small" data-cu="cadd" data-i="${i}" data-k="recup">+ Récupération</button></div>
+   <p class="mute">Les blocs de la boucle sont répétés dans l’ordre, à chaque tour.</p></div>`;
+  if(b.t==='prog')return `<div class="card"><div class="row"><h3>Progressif</h3>${ctl}</div><div class="grid">
+   <label>Distance ou durée totale<input id="${id('val')}" type="number" inputmode="decimal" data-b="${p}val" value="${b.val}" min="0.1" step="any"></label>
+   <label>Unité${sel(id('by'),p+'by',UNITS_STEADY,b.by)}</label>
+   <label>Allure de départ (m:ss)<input id="${id('pace')}" data-b="${p}pace" value="${esc(b.pace)}" inputmode="numeric"></label>
+   <label>Allure d’arrivée (m:ss)<input id="${id('pace2')}" data-b="${p}pace2" value="${esc(b.pace2)}" inputmode="numeric"></label>
+   <label>Nombre de paliers<input id="${id('parts')}" type="number" inputmode="numeric" data-b="${p}parts" value="${b.parts}" min="2" max="12"></label>
+   <label>Marge (± s/km)<input id="${id('tol')}" type="number" inputmode="numeric" data-b="${p}tol" value="${b.tol}" min="2" max="60"></label></div>
+   <p class="mute">L’allure passe progressivement de départ à arrivée, palier après palier.</p></div>`;
+  if(b.t==='ladder')return `<div class="card"><div class="row"><h3>Pyramide ou échelle</h3>${ctl}</div><div class="grid">
+   <label>Valeurs séparées par des virgules<input id="${id('list')}" data-b="${p}list" value="${esc(b.list)}" placeholder="200,400,600,400,200"></label>
+   <label>Unité des valeurs${sel(id('by'),p+'by',UNITS_WORK,b.by)}</label>
+   <label>Allure des efforts (m:ss)<input id="${id('pace')}" data-b="${p}pace" value="${esc(b.pace)}" inputmode="numeric"></label>
+   <label>Marge (± s/km)<input id="${id('tol')}" type="number" inputmode="numeric" data-b="${p}tol" value="${b.tol}" min="2" max="60"></label>
+   <label>Récupération<input id="${id('rval')}" type="number" inputmode="decimal" data-b="${p}rval" value="${b.rval}" min="1"></label>
+   <label>Unité de la récup.${sel(id('rby'),p+'rby',UNITS_REST,b.rby)}</label>
+   <label>Allure de récup. (facultatif)<input id="${id('rpace')}" data-b="${p}rpace" value="${esc(b.rpace)}" placeholder="6:30" inputmode="numeric"></label></div></div>`;
+  return null;
 }
 
 /* Création d'itinéraire : boucles depuis la position, calculées sur les chemins OpenStreetMap */
@@ -1191,7 +1349,7 @@ const planBottom=V=>wxCard(V)+`<h2>Jour J</h2><div class="card"><p>Allure kilom�
 document.addEventListener('change',ev=>{if(ev.target.id==='wx-h'){S.runHour=+ev.target.value||8;save();render()}});
 const DATE8=/^\d{4}-\d\d-\d\d$/;
 function cleanV8(x){
-  const o={adapt:x.adapt!==false,mid:[],swaps:[],loc:null,check:{},jj:null,runHour:Math.min(23,Math.max(0,Math.round(+x.runHour)||8))};
+  const o={adapt:x.adapt!==false,form:x.form==='tired'||x.form==='fresh'?x.form:'normal',mid:[],swaps:[],loc:null,check:{},jj:null,runHour:Math.min(23,Math.max(0,Math.round(+x.runHour)||8))};
   o.swaps=(Array.isArray(x.swaps)?x.swaps:[]).slice(0,20).filter(p=>Array.isArray(p)&&DATE8.test(p[0])&&DATE8.test(p[1])).map(p=>[p[0],p[1]]);
   const l=x.loc; if(l&&isFinite(l.lat)&&isFinite(l.lon)&&Math.abs(l.lat)<=90&&Math.abs(l.lon)<=180)o.loc={name:String(l.name||'').slice(0,80),lat:+(+l.lat).toFixed(2),lon:+(+l.lon).toFixed(2)};
   if(x.check&&typeof x.check==='object')for(const k of Object.keys(x.check))if(/^[ab]\d{1,2}$/.test(k))o.check[k]=1;
@@ -1447,7 +1605,7 @@ function vObj(){
   ${adaptCard()}
   <p class="mute">Douleur à la poitrine, malaise, maladie cardiaque, grossesse ou blessure en cours : vois un médecin avant de commencer. Cette application ne remplace ni un médecin ni un entraîneur.</p>
   <button data-act="demo">${demo?'Quitter l’exemple':'Voir un exemple'}</button>
-  <p class="mute">Version 16</p>`;
+  <p class="mute">Version 17</p>`;
 }
 
 function verdict(f){
@@ -1610,8 +1768,7 @@ document.addEventListener('change',ev=>{
   else if(t.dataset.avh){const h=+t.value; if(h>=0.5&&h<=30){setAvail(t.dataset.avh,{h});save();render()}}
 });
 const cleanCustom=l=>(Array.isArray(l)?l:[]).slice(0,20).map(c=>({id:String(c.id||'').replace(/[^a-z0-9]/gi,'').slice(0,20)||newId(),name:String(c.name||'Ma séance').slice(0,40),
-  blocks:(Array.isArray(c.blocks)?c.blocks:[]).slice(0,40).map(b=>({t:b.t==='rep'?'rep':'steady',label:LABELS.includes(b.label)?b.label:'Effort',by:['km','m','min','s'].includes(b.by)?b.by:'min',val:+b.val||0,pace:/^\d{1,2}:\d{1,2}$/.test(b.pace)?b.pace:'',tol:+b.tol||5,
-    n:+b.n||1,rby:['s','min','m'].includes(b.rby)?b.rby:'s',rval:+b.rval||0,rpace:/^\d{1,2}:\d{1,2}$/.test(b.rpace)?b.rpace:''}))})).filter(c=>!check(c));
+  blocks:(Array.isArray(c.blocks)?c.blocks:[]).slice(0,40).map(b=>cleanBlock(b))})).filter(c=>!check(c));
 const dayList=l=>[...new Set((Array.isArray(l)?l:[]).map(Number).filter(n=>Number.isInteger(n)&&n>=0&&n<7))];
 function alertMsg(b,t){let p=b.parentElement.querySelector('.err');if(!p){p=document.createElement('span');p.className='err';p.setAttribute('role','alert');b.parentElement.append(p)}p.textContent=t}
 if(S.plan){wk=Math.max(0,S.plan.weeks.findIndex(w=>E.addD(w.start,6)>=TODAY));if(wk<0)wk=0}
