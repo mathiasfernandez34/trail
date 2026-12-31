@@ -759,16 +759,59 @@ function newGuide(){
 }
 function startVoice(){
   if(window.speechSynthesis)speechSynthesis.cancel();
-  if(R.guide&&R.guide.steps[0]?.short)say(`${R.guide.title}. Premier kilomètre à ${spoken(R.guide.steps[0].target)}. Pars prudemment.`); else if(R.guide)say(`${R.guide.title}. ${describe(R.guide.steps[0])}`); else say('C’est parti.');
+  const g0=R.guide, c0=g0&&g0.steps[g0.i||0];
+  if(c0&&c0.short)say(`${g0.title}. Premier kilomètre à ${spoken(c0.target)}. Pars prudemment.`); else if(c0)say(`${g0.title}. ${g0.pre||''} ${describe(c0)}`.replace(/  +/g,' ')); else if(g0)say(`${g0.title}.`); else say('C’est parti.');
   R.kmSaid=0;
+}
+/* blocs conditionnels : exécute les instructions (si, boucle jusqu'à) jusqu'à la prochaine vraie étape */
+function condOk(c,g){
+  const L=g.last, k=c&&c.k, v=c&&c.v, num=x=>+String(x).replace(',','.')||0;
+  switch(k){
+    case 'ok':return !L||L.ok;
+    case 'notok':return !!L&&!L.ok;
+    case 'slow':return !!L&&L.slow;
+    case 'fast':return !!L&&L.fast;
+    case 'avg_lt':{const p=paceIn(v);return !!L&&L.avg!=null&&p>0&&L.avg<p}
+    case 'avg_gt':{const p=paceIn(v);return !!L&&L.avg!=null&&p>0&&L.avg>p}
+    case 'km_ge':return R.m/1000>=num(v);
+    case 'min_ge':return elapsed()/60>=num(v);
+    case 'tired':return S.form==='tired';
+  }
+  return false;
+}
+const condSay=(c,res)=>c.k==='ok'||c.k==='notok'?(res===(c.k==='ok')?'Allure respectée.':'Allure non respectée.'):c.k==='slow'?(res?'Tu étais trop lent.':''):c.k==='fast'?(res?'Tu étais trop rapide.':''):'';
+function settle(g){
+  let guard=0; g.cnt=g.cnt||{};
+  while(g.i<g.steps.length&&g.steps[g.i].op){
+    if(guard++>600){g.i=g.steps.length;break}
+    const o=g.steps[g.i];
+    if(o.op==='init'){g.cnt[o.id]=0;g.i++}
+    else if(o.op==='jmp')g.i=o.to;
+    else if(o.op==='if'){const r=condOk(o.cond,g); g.pre=(g.pre||'')+condSay(o.cond,r); g.i=r?g.i+1:o.els}
+    else if(o.op==='until'){const c=g.cnt[o.id]=(g.cnt[o.id]||0)+1, r=condOk(o.cond,g); if(c<o.max&&!r){g.pre=(g.pre||'')+condSay(o.cond,r);g.i=o.back}else g.i++}
+    else g.i++;
+  }
+}
+function peekNext(g){
+  let i=g.i+1,n=0;
+  while(i<g.steps.length&&n++<60){const x=g.steps[i]; if(!x.op)return x; if(x.op==='jmp')i=x.to; else if(x.op==='init')i++; else return {name:'la suite dépend de ton allure'}}
+  return null;
 }
 function nextStep(auto){
   const g=R.guide; if(!g||g.i>=g.steps.length)return;
   const prev=g.steps[g.i];
-  g.i++; g.at=elapsed(); g.m0=auto&&prev.short&&prev.m?g.m0+prev.m:R.m; g.told=false; g.warn=g.at;
+  if(prev&&!prev.op&&prev.band){
+    const dt=elapsed()-g.at, dm=R.m-g.m0, avg=dm>20?dt/(dm/1000):null, nA=g.nAll||0, fr=nA>=5?(g.nIn||0)/nA:null;
+    const inb=avg==null?null:avg>=prev.band[0]&&avg<=prev.band[1];
+    g.last={avg,ok:fr!=null?fr>=0.6:inb==null?true:inb,slow:avg!=null&&avg>prev.band[1],fast:avg!=null&&avg<prev.band[0]};
+  }
+  g.nIn=0; g.nAll=0;
+  g.i++; g.at=elapsed(); g.m0=auto&&prev.short&&prev.m?g.m0+prev.m:R.m; g.told=false; g.warn=g.at; g.off=false;
+  settle(g);
   if(g.i<g.steps.length&&g.steps[g.i].short)return;
   buzz();
-  say(g.i<g.steps.length?describe(g.steps[g.i]):'Séance terminée. Bravo ! Tu peux appuyer sur Terminer.');
+  const pre=g.pre?g.pre+' ':''; g.pre='';
+  say(g.i<g.steps.length?pre+describe(g.steps[g.i]):pre+'Séance terminée. Bravo ! Tu peux appuyer sur Terminer.');
 }
 function guideTick(){
   if(!R||R.state!=='run')return;
@@ -780,6 +823,7 @@ function guideTick(){
   const x=g.steps[g.i], left=x.s?x.s-(t-g.at):x.m-(R.m-g.m0);
   if(left<=0){nextStep(true);paintGuide();return}
   if(!g.told&&!x.short&&((x.s>=45&&left<=10)||(x.m>=600&&left<=100))){g.told=true; say(x.s?'Encore 10 secondes.':'Encore 100 mètres.')}
+  if(x.band&&t-g.at>10){const a0=R.recent; if(a0&&a0.length>1&&Date.now()-a0[a0.length-1][0]<15000&&a0[a0.length-1][1]-a0[0][1]>40){const p0=(a0[a0.length-1][0]-a0[0][0])/(a0[a0.length-1][1]-a0[0][1]); g.nAll=(g.nAll||0)+1; if(p0>=x.band[0]&&p0<=x.band[1])g.nIn=(g.nIn||0)+1}}
   /* allure : seulement après 30 s dans l'étape, au plus une remarque toutes les 45 s */
   const a=R.recent, wait=x.custom?20:30, every=x.custom?25:45;
   if((x.band||x.lo)&&t-g.at>wait&&t-g.warn>every&&a.length>1&&Date.now()-a[a.length-1][0]<15000&&a[a.length-1][1]-a[0][1]>40){
@@ -795,9 +839,9 @@ function guideTick(){
 function guideBox(){
   const g=R&&R.guide; if(!g)return'';
   if(g.i>=g.steps.length)return `<div class="card"><h3>Séance terminée</h3></div>`;
-  const x=g.steps[g.i], left=x.s?Math.max(0,x.s-(elapsed()-g.at)):Math.max(0,x.m-(R.m-g.m0)), nx=g.steps[g.i+1], cp=curPace();
+  const x=g.steps[g.i], left=x.s?Math.max(0,x.s-(elapsed()-g.at)):Math.max(0,x.m-(R.m-g.m0)), nx=peekNext(g), cp=curPace(), real=g.steps.slice(0,g.i).filter(q=>!q.op).length+1, tot=g.steps.filter(q=>!q.op).length, dyn=g.steps.some(q=>q.op==='if'||q.op==='until');
   let gapLine=''; if(x.band&&x.target&&cp){const ok=cp>=x.band[0]&&cp<=x.band[1], d=Math.round(cp-x.target); gapLine=`<p class="${ok?'done':'hot'}">${ok?'Dans l’allure':d>0?`Trop lent de ${d} s/km`:`Trop rapide de ${-d} s/km`} (actuelle ${E.fmtP(cp)})</p>`}
-  return `<div class="card now"><p class="mute">${esc(g.title)}, étape ${g.i+1} sur ${g.steps.length}</p><h3>${esc(x.name)}</h3>
+  return `<div class="card now"><p class="mute">${esc(g.title)}, étape ${real}${dyn?'':' sur '+tot}</p><h3>${esc(x.name)}</h3>
   <b>${x.s?clock(Math.ceil(left)).replace(/^0:/,''):left>=1000?(left/1000).toFixed(2).replace('.',',')+' km':Math.round(left)+' m'}</b>
   <p>${x.target?`Allure visée : ${E.fmtP(x.target)} /km${x.tol?` (± ${x.tol} s)`:''}`:x.lo?`Pas plus vite que ${E.fmtP(x.lo)} /km`:'À la sensation'}</p>
   ${gapLine}
@@ -817,7 +861,7 @@ document.addEventListener('change',ev=>{
 /* Ma séance : séances personnalisées, guidées à la voix à l'allure près */
 const UNITS_STEADY=[['km','km'],['min','min']], UNITS_WORK=[['m','m'],['km','km'],['min','min'],['s','s']], UNITS_REST=[['s','s'],['min','min'],['m','m']];
 const LABELS=['Échauffement','Effort','Récupération','Retour au calme','Footing facile','Marche','Côte','Ligne droite'];
-const NEWK=['loop','prog','ladder','strides','hills','walk','easy'];
+const NEWK=['loop','prog','ladder','strides','hills','walk','easy','if','until','steady2','warm2','cool2','rep2'];
 const cl=(x,a,b)=>Math.min(b,Math.max(a,x));
 const ladderList=b=>String(b.list||'').split(/[,; ]+/).map(Number).filter(x=>x>0);
 let B=null, bmsg='';
@@ -825,32 +869,55 @@ const lvl=()=>{const v=E.currentVdot(S.races,TODAY);return v?E.paces(v):null};
 const paceIn=s=>{const t=String(s??'').trim(); if(!t)return null; if(!/^\d{1,2}:\d{1,2}$/.test(t))return NaN; const v=parseT(t); return v>=150&&v<=720?v:NaN};
 const unitOf=(by,val)=>by==='km'?{m:val*1000}:by==='m'?{m:val}:by==='min'?{s:val*60}:{s:val};
 const mkStep=(name,by,val,pace,tol)=>{const o={name,...unitOf(by,val)}; if(pace){o.target=pace;o.tol=tol;o.band=[pace-tol,pace+tol];o.custom=true} return o};
-function toSteps(c){
-  const out=[];
-  c.blocks.forEach(b=>{
-    if(b.t==='loop'){const n=+b.n||1; for(let i=1;i<=n;i++)(b.blocks||[]).forEach(c=>out.push(mkStep(`${c.label} ${i} sur ${n}`,c.by,c.val,paceIn(c.pace),+c.tol||5))); return}
-    if(b.t==='prog'){const k=Math.max(2,+b.parts||4),p1=paceIn(b.pace),p2=paceIn(b.pace2); for(let i=0;i<k;i++){const p=p1&&p2?Math.round(p1+(p2-p1)*i/(k-1)):(p1||p2||null); out.push(mkStep(`Progressif ${i+1} sur ${k}`,b.by,+(b.val/k).toFixed(3),p,+b.tol||8))} return}
-    if(b.t==='ladder'){const l=ladderList(b),wp=paceIn(b.pace),rp=paceIn(b.rpace); l.forEach((v,i)=>{out.push(mkStep(`Effort ${i+1} sur ${l.length}`,b.by,v,wp,+b.tol||5)); if(i<l.length-1)out.push(mkStep('Récupération',b.rby,b.rval,rp,+b.tol||5))}); return}
+const CONDK=['ok','notok','slow','fast','avg_lt','avg_gt','km_ge','min_ge','tired'];
+const CONDS=[['ok','Allure respectée'],['notok','Allure non respectée'],['slow','Allure trop lente'],['fast','Allure trop rapide'],['avg_lt','Allure moyenne plus rapide que'],['avg_gt','Allure moyenne plus lente que'],['km_ge','Distance totale atteinte (km)'],['min_ge','Temps total atteint (min)'],['tired','Je suis fatigué (forme du jour)']];
+const condNeedsV=k=>['avg_lt','avg_gt','km_ge','min_ge'].includes(k);
+function compile(blocks,o,tag,est){
+  const push=x=>{o.out.push(x); if(o.out.length>400)throw new Error('LIMIT')};
+  const cond=b=>({k:'ok',v:'',...(b.cond||{})});
+  (blocks||[]).forEach(b=>{
+    if(b.t==='loop'){
+      const n=cl(+b.n||1,1,30), body=b.blocks||[], until=b.mode==='until';
+      if(until&&!est){
+        const id=o.id++; push({op:'init',id}); const start=o.out.length;
+        compile(body,o,tag,est);
+        push({op:'until',id,max:n,cond:cond(b),back:start}); return;
+      }
+      const reps=until?Math.ceil(n/2):n;
+      for(let i=1;i<=reps;i++)body.forEach(c=>{
+        if(c.t==='steady'||!c.t)push(mkStep(`${c.label} ${i} sur ${reps}${tag}`,c.by,c.val,paceIn(c.pace),+c.tol||5));
+        else compile([c],o,`${tag} · tour ${i}/${reps}`,est);
+      });
+      return;
+    }
+    if(b.t==='if'){
+      if(est){compile(b.then,o,tag,est);return}
+      const iff={op:'if',cond:cond(b),els:0}; push(iff);
+      compile(b.then,o,tag,est);
+      const j={op:'jmp',to:0}; push(j);
+      iff.els=o.out.length; compile(b.else,o,tag,est); j.to=o.out.length; return;
+    }
+    if(b.t==='prog'){const k=Math.max(2,+b.parts||4),p1=paceIn(b.pace),p2=paceIn(b.pace2); for(let i=0;i<k;i++){const p=p1&&p2?Math.round(p1+(p2-p1)*i/(k-1)):(p1||p2||null); push(mkStep(`Progressif ${i+1} sur ${k}${tag}`,b.by,+(b.val/k).toFixed(3),p,+b.tol||8))} return}
+    if(b.t==='ladder'){const l=ladderList(b),wp=paceIn(b.pace),rp=paceIn(b.rpace); l.forEach((v,i)=>{push(mkStep(`Effort ${i+1} sur ${l.length}${tag}`,b.by,v,wp,+b.tol||5)); if(i<l.length-1)push(mkStep('Récupération'+tag,b.rby,b.rval,rp,+b.tol||5))}); return}
     if(b.t==='rep'){
       const wp=paceIn(b.pace), rp=paceIn(b.rpace), name=b.label||'Effort';
       for(let i=1;i<=b.n;i++){
-        out.push(mkStep(`${name} ${i} sur ${b.n}`,b.by,b.val,wp,+b.tol||5));
-        if(i<b.n)out.push(mkStep('Récupération',b.rby,b.rval,rp,+b.tol||5));
+        push(mkStep(`${name} ${i} sur ${b.n}${tag}`,b.by,b.val,wp,+b.tol||5));
+        if(i<b.n)push(mkStep('Récupération'+tag,b.rby,b.rval,rp,+b.tol||5));
       }
-    } else out.push(mkStep(b.label,b.by,b.val,paceIn(b.pace),+b.tol||5));
+    } else push(mkStep(b.label+tag,b.by,b.val,paceIn(b.pace),+b.tol||5));
   });
-  return out;
 }
+function toSteps(c,est){const o={out:[],id:0}; compile(c.blocks,o,'',est); return o.out}
 function estimate(c){
   let km=0,s=0; const easy=lvl()?(lvl().E[0]+lvl().E[1])/2:360;
-  toSteps(c).forEach(x=>{const p=x.target||easy; if(x.m){km+=x.m/1000;s+=x.m/1000*p}else{s+=x.s;km+=x.s/p}});
+  toSteps(c,true).forEach(x=>{const p=x.target||easy; if(x.m){km+=x.m/1000;s+=x.m/1000*p}else{s+=x.s;km+=x.s/p}});
   return {km,s};
 }
 const estText=c=>{const e=estimate(c);return `Environ ${n1(e.km)} km et ${Math.round(e.s/60)} min`};
 function check(c){
   if(!c.name.trim())return 'Donne un nom à ta séance.';
   if(!c.blocks.length)return 'Ajoute au moins un bloc.';
-  let steps=0;
   const cs=(b,w)=>{
     if(!(b.val>0))return w+'indique une durée ou une distance.';
     if(b.by==='m'&&b.val>50000||b.by==='km'&&b.val>60||b.by==='min'&&b.val>360||b.by==='s'&&b.val>3600)return w+'la valeur est trop grande.';
@@ -858,19 +925,34 @@ function check(c){
     if(!(b.tol>=2&&b.tol<=60))return w+'la marge doit être entre 2 et 60 secondes par km.';
     return null;
   };
-  for(const [i,b] of c.blocks.entries()){
-    const w=`Bloc ${i+1} : `;
+  const condErr=(cd,w)=>{
+    const k=cd&&cd.k; if(!CONDK.includes(k))return w+'choisis une condition.';
+    if(k==='avg_lt'||k==='avg_gt'){const p=paceIn(cd.v); if(!p)return w+'écris l’allure de la condition ainsi : 5:00.'}
+    if(k==='km_ge'&&!(+String(cd.v).replace(',','.')>0))return w+'indique la distance de la condition, en km.';
+    if(k==='min_ge'&&!(+String(cd.v).replace(',','.')>0))return w+'indique le temps de la condition, en minutes.';
+    return null;
+  };
+  const chkList=(l,w,d)=>{for(const [j,x] of (l||[]).entries()){const e=chk(x,`${w}bloc ${j+1} : `,d); if(e)return e} return null};
+  const chk=(b,w,d)=>{
+    if(d>4)return w+'trop de niveaux imbriqués (4 au plus).';
     if(b.t==='loop'){
-      if(!(b.n>=1&&b.n<=30))return w+'le nombre de tours doit être entre 1 et 30.';
-      if(!(b.blocks&&b.blocks.length>=1&&b.blocks.length<=8))return w+'la boucle doit contenir de 1 à 8 blocs.';
-      for(const [j,x] of b.blocks.entries()){const e=cs(x,`${w}bloc ${j+1} de la boucle : `); if(e)return e}
-      steps+=b.n*b.blocks.length; continue;
+      const until=b.mode==='until';
+      if(!(b.n>=1&&b.n<=30))return w+(until?'le maximum de tours doit être entre 1 et 30.':'le nombre de tours doit être entre 1 et 30.');
+      if(until){const e=condErr(b.cond,w); if(e)return e}
+      if(!(b.blocks&&b.blocks.length>=1&&b.blocks.length<=12))return w+'la boucle doit contenir de 1 à 12 blocs.';
+      return chkList(b.blocks,w.replace(/ : $/,'')+', dans la boucle, ',d+1);
+    }
+    if(b.t==='if'){
+      const e=condErr(b.cond,w); if(e)return e;
+      if(!(b.then&&b.then.length>=1&&b.then.length<=12))return w+'la partie « alors » doit contenir de 1 à 12 blocs.';
+      if((b.else||[]).length>12)return w+'la partie « sinon » est limitée à 12 blocs.';
+      return chkList(b.then,w.replace(/ : $/,'')+', dans « alors », ',d+1)||chkList(b.else,w.replace(/ : $/,'')+', dans « sinon », ',d+1);
     }
     if(b.t==='prog'){
       if(!(b.parts>=2&&b.parts<=12))return w+'le nombre de paliers doit être entre 2 et 12.';
       const e=cs({...b,pace:b.pace},w); if(e)return e;
       if(!b.pace||!b.pace2||Number.isNaN(paceIn(b.pace2)))return w+'indique l’allure de départ et l’allure d’arrivée, par exemple 6:30 puis 5:15.';
-      steps+=+b.parts; continue;
+      return null;
     }
     if(b.t==='ladder'){
       const l=ladderList(b);
@@ -880,20 +962,20 @@ function check(c){
       if(!(b.tol>=2&&b.tol<=60))return w+'la marge doit être entre 2 et 60 secondes par km.';
       if(!(b.rval>0))return w+'indique la durée de la récupération.';
       if(Number.isNaN(paceIn(b.rpace)))return w+'allure de récupération : écris 6:30 ou laisse vide.';
-      steps+=l.length*2-1; continue;
+      return null;
     }
-    if(!(b.val>0))return w+'indique une durée ou une distance.';
-    if(b.by==='m'&&b.val>50000||b.by==='km'&&b.val>60||b.by==='min'&&b.val>360||b.by==='s'&&b.val>3600)return w+'la valeur est trop grande.';
-    if(Number.isNaN(paceIn(b.pace)))return w+'écris l’allure ainsi : 5:30 (minutes:secondes par km, entre 2:30 et 12:00).';
-    if(!(b.tol>=2&&b.tol<=60))return w+'la marge doit être entre 2 et 60 secondes par km.';
+    const e=cs(b,w); if(e)return e;
     if(b.t==='rep'){
       if(!(b.n>=1&&b.n<=30))return w+'le nombre de répétitions doit être entre 1 et 30.';
       if(!(b.rval>0))return w+'indique la durée de la récupération.';
       if(Number.isNaN(paceIn(b.rpace)))return w+'allure de récupération : écris 6:30 ou laisse vide.';
-      steps+=b.n*2-1;
-    } else steps++;
-  }
-  return steps>80?'Séance trop longue : 80 étapes au plus.':null;
+    }
+    return null;
+  };
+  for(const [i,b] of c.blocks.entries()){const x=chk(b,`Bloc ${i+1} : `,0); if(x)return x}
+  try{ if(toSteps(c).filter(x=>!x.op).length>150)return 'Séance trop longue : 150 étapes au plus.' }
+  catch(err){ return 'Séance trop longue : simplifie les boucles imbriquées.' }
+  return null;
 }
 const fmt=p=>p?E.fmtP(p):'';
 function tpl(k){
@@ -912,13 +994,17 @@ function tpl(k){
 const newId=()=>Date.now().toString(36);
 const copy=o=>JSON.parse(JSON.stringify(o));
 function startCustom(c){
-  const steps=toSteps(c); if(!steps.length){bmsg='La séance est vide.';return false}
-  R=newRec(); R.custom=true; R.guide={title:c.name,steps,i:0,at:0,m0:0,warn:0,told:false}; msg='';
+  let steps; try{steps=toSteps(c)}catch(e){bmsg='Séance trop longue : simplifie les boucles.';return false}
+  if(!steps.some(x=>!x.op)){bmsg='La séance est vide.';return false}
+  R=newRec(); R.custom=true; R.guide={title:c.name,steps,i:0,at:0,m0:0,warn:0,told:false,cnt:{}}; settle(R.guide); msg='';
   startGps(); startVoice(); keep(); return true;
 }
 function customClick(d){
   const a=d.cu; bmsg='';
   if(a==='add'&&NEWK.includes(d.k)){B.blocks.push(newBlock(d.k))}
+  else if(a==='nadd'){const l=getL(d.p), sl=$('ns-'+d.p); if(Array.isArray(l)&&sl){if(l.length>=12)bmsg='12 blocs au plus dans cette partie.'; else l.push(newBlock(sl.value))}}
+  else if(a==='ndel'){const l=getL(d.p); if(Array.isArray(l))l.splice(+d.j,1)}
+  else if(a==='nup'||a==='ndown'){const l=getL(d.p); if(Array.isArray(l)){const x=+d.j,y=a==='nup'?x-1:x+1; if(y>=0&&y<l.length)[l[x],l[y]]=[l[y],l[x]]}}
   else if(a==='cadd'){const b=B.blocks[+d.i]; if(b&&b.blocks&&b.blocks.length<8){const p=pz(); b.blocks.push(d.k==='recup'?ST('Récupération','s',60,p.Es,30):ST('Effort','m',400,p.I,5))}}
   else if(a==='cdel'){const b=B.blocks[+d.i]; if(b&&b.blocks)b.blocks.splice(+d.j,1)}
   else if(a==='cup'||a==='cdown'){const b=B.blocks[+d.i]; if(b&&b.blocks){const x=+d.j,y=a==='cup'?x-1:x+1; if(y>=0&&y<b.blocks.length)[b.blocks[x],b.blocks[y]]=[b.blocks[y],b.blocks[x]]}}
@@ -950,9 +1036,9 @@ document.addEventListener('input',ev=>{const t=ev.target; if(!B||!t.dataset||!t.
 document.addEventListener('change',ev=>{const t=ev.target; if(B&&t.dataset&&t.dataset.b&&t.tagName==='SELECT'){setB(t);render()}});
 
 const sel=(id,bp,list,v)=>`<select id="${id}" data-b="${bp}">${list.map(x=>{const [k,l]=Array.isArray(x)?x:[x,x];return `<option value="${k}" ${k===v?'selected':''}>${l}</option>`}).join('')}</select>`;
-function blockForm(b,i){
+function blockForm(b,i,ctl0){
   const p=`blocks.${i}.`, id=f=>`b-${i}-${f}`;
-  const ctl=`<span><button class="small" data-cu="up" data-i="${i}" aria-label="Monter le bloc ${i+1}">↑</button> <button class="small" data-cu="down" data-i="${i}" aria-label="Descendre le bloc ${i+1}">↓</button> <button class="small" data-cu="del" data-i="${i}">Supprimer</button></span>`;
+  const ctl=ctl0||`<span><button class="small" data-cu="up" data-i="${i}" aria-label="Monter le bloc ${i+1}">↑</button> <button class="small" data-cu="down" data-i="${i}" aria-label="Descendre le bloc ${i+1}">↓</button> <button class="small" data-cu="del" data-i="${i}">Supprimer</button></span>`;
   { const f8=blockForm8(b,i,ctl); if(f8)return f8; }
   if(b.t==='rep') return `<div class="card"><div class="row"><h3>Répétitions</h3>${ctl}</div><div class="grid">
     <label>Nombre de répétitions<input id="${id('n')}" type="number" inputmode="numeric" data-b="${p}n" value="${b.n}" min="1" max="30"></label>
@@ -980,9 +1066,9 @@ function vPerso(){
   const head=`<h1>Ma séance</h1><p class="mute">Compose ta séance avec tes allures. La voix te dit d’accélérer ou de ralentir, et compare chaque kilomètre à ta moyenne.</p>${bmsg?`<div class="card warn" role="alert">${esc(bmsg)}</div>`:''}`;
   if(B) return `${head}<div class="card"><label>Nom de la séance<input id="b-name" data-b="name" value="${esc(B.name)}" maxlength="40"></label>
     <p class="mute" id="b-est">${estText(B)}</p></div>
-    ${B.blocks.map(blockForm).join('')}
+    ${B.blocks.map((b,i)=>blockForm(b,i)).join('')}
     <div class="card"><p class="mute">Ajouter un bloc</p><div class="row" style="justify-content:flex-start">
-    <button class="small" data-cu="add" data-k="warm">Échauffement</button><button class="small" data-cu="add" data-k="steady">Allure fixe</button><button class="small" data-cu="add" data-k="rep">Répétitions</button><button class="small" data-cu="add" data-k="cool">Retour au calme</button><button class="small" data-cu="add" data-k="loop">Boucle</button><button class="small" data-cu="add" data-k="prog">Progressif</button><button class="small" data-cu="add" data-k="ladder">Pyramide</button><button class="small" data-cu="add" data-k="strides">Lignes droites</button><button class="small" data-cu="add" data-k="hills">Côtes</button><button class="small" data-cu="add" data-k="easy">Footing facile</button><button class="small" data-cu="add" data-k="walk">Marche</button></div></div>
+    <button class="small" data-cu="add" data-k="warm">Échauffement</button><button class="small" data-cu="add" data-k="steady">Allure fixe</button><button class="small" data-cu="add" data-k="rep">Répétitions</button><button class="small" data-cu="add" data-k="cool">Retour au calme</button><button class="small" data-cu="add" data-k="loop">Boucle</button><button class="small" data-cu="add" data-k="prog">Progressif</button><button class="small" data-cu="add" data-k="ladder">Pyramide</button><button class="small" data-cu="add" data-k="strides">Lignes droites</button><button class="small" data-cu="add" data-k="hills">Côtes</button><button class="small" data-cu="add" data-k="easy">Footing facile</button><button class="small" data-cu="add" data-k="walk">Marche</button><button class="small" data-cu="add" data-k="if">Si … alors … sinon</button><button class="small" data-cu="add" data-k="until">Répéter jusqu’à…</button></div></div>
     <button class="main" data-cu="saverun">Enregistrer et lancer</button><div class="grid" style="margin-top:8px"><button data-cu="save">Enregistrer</button><button data-cu="cancel">Annuler</button></div>
     <p class="mute">Marge : écart d’allure toléré avant que la voix te corrige. Le GPS doit rester actif, écran allumé.</p>`;
   return `${head}${refs}
@@ -994,9 +1080,12 @@ function vPerso(){
 }
 
 /* ---------- version 16 : blocs « Scratch », bibliothèque adaptée à la forme ---------- */
-function cleanBlock(b){
-  const pc=p=>/^\d{1,2}:\d{1,2}$/.test(p)?p:'', by=(v,l,d)=>l.includes(v)?v:d, st=(c)=>({t:'steady',label:LABELS.includes(c.label)?c.label:'Effort',by:by(c.by,['km','m','min','s'],'min'),val:+c.val||0,pace:pc(c.pace),tol:+c.tol||5});
-  if(b.t==='loop')return {t:'loop',label:'Boucle',n:+b.n||1,blocks:(Array.isArray(b.blocks)?b.blocks:[]).slice(0,8).map(st)};
+function cleanBlock(b,d=0){
+  const pc=p=>/^\d{1,2}:\d{1,2}$/.test(p)?p:'', by=(v,l,df)=>l.includes(v)?v:df;
+  const cc=x=>({k:CONDK.includes(x&&x.k)?x.k:'ok',v:String(x&&x.v!=null?x.v:'').replace(/[^0-9:.,]/g,'').slice(0,8)});
+  const list=l=>d>=4?[]:(Array.isArray(l)?l:[]).slice(0,12).map(x=>cleanBlock(x||{},d+1));
+  if(b.t==='loop')return {t:'loop',label:'Boucle',mode:b.mode==='until'?'until':'n',n:+b.n||1,cond:cc(b.cond),blocks:list(b.blocks)};
+  if(b.t==='if')return {t:'if',label:'Si',cond:cc(b.cond),then:list(b.then),else:list(b.else)};
   if(b.t==='prog')return {t:'prog',label:'Progressif',by:by(b.by,['km','m','min'],'km'),val:+b.val||0,parts:+b.parts||4,pace:pc(b.pace),pace2:pc(b.pace2),tol:+b.tol||8};
   if(b.t==='ladder')return {t:'ladder',label:'Effort',list:String(b.list||'').replace(/[^0-9.,; ]/g,'').slice(0,80),by:by(b.by,['m','km','min','s'],'m'),pace:pc(b.pace),tol:+b.tol||5,rby:by(b.rby,['s','min','m'],'s'),rval:+b.rval||0,rpace:pc(b.rpace)};
   return {t:b.t==='rep'?'rep':'steady',label:LABELS.includes(b.label)?b.label:'Effort',by:by(b.by,['km','m','min','s'],'min'),val:+b.val||0,pace:pc(b.pace),tol:+b.tol||5,
@@ -1023,6 +1112,10 @@ function tpl8(k){
   const longKm=Math.max(5,Math.min(q.lg*1.1,q.lg*{tired:0.8,normal:1,fresh:1.05}[q.form]));
   const gk=+S.P.goalKm||10;
   switch(k){
+    case 'cond_recup':return {name:'Répétitions, récup selon l’allure',blocks:[warm(15),{t:'loop',label:'Boucle',mode:'n',n:n(4,5,6),cond:{k:'notok',v:''},blocks:[ST('Effort','m',1000,p.I,6),{t:'if',label:'Si',cond:{k:'ok',v:''},then:[ST('Récupération','s',90,'',30)],else:[ST('Récupération','s',180,'',30)]}]},cool(10)]};
+    case 'cond_stop':return {name:'Répéter jusqu’à ce que ça casse',blocks:[warm(15),{t:'loop',label:'Boucle',mode:'until',n:n(6,8,10),cond:{k:'notok',v:''},blocks:[ST('Effort','m',400,p.I,5),ST('Récupération','s',90,'',30)]},cool(10)]};
+    case 'cond_fin':return {name:'Allure tenue : finale rapide',blocks:[warm(10),ST('Effort','min',Math.round(c3(15,20,25)*f/5)*5||15,p.M,8),{t:'if',label:'Si',cond:{k:'ok',v:''},then:[ST('Effort','km',1,p.T,6)],else:[ST('Footing facile','min',5,p.Es,30)]},cool(10)]};
+    case 'cond_forme':return {name:'Selon ma forme du jour',blocks:[warm(10),{t:'if',label:'Si',cond:{k:'tired',v:''},then:[ST('Footing facile','min',Math.round(c3(20,25,30)/5)*5,p.Es,30)],else:[ST('Effort','min',Math.round(c3(10,15,20)*f/5)*5||10,p.T,6),ST('Récupération','min',3,p.Es,30),ST('Effort','min',Math.round(c3(10,15,20)*f/5)*5||10,p.T,6)]},cool(10)]};
     case 'easy':return {name:'Footing facile',blocks:[ST('Footing facile','km',easyKm,p.E,25)]};
     case 'recup':return {name:'Récupération active',blocks:[ST('Footing facile','min',Math.round(c3(20,25,30)*f/5)*5||15,p.Es,30)]};
     case 'longue':return {name:'Sortie longue',blocks:[ST('Footing facile','km',hf(longKm),p.E,25)]};
@@ -1046,6 +1139,7 @@ function tpl8(k){
   return null;
 }
 const LIB=[
+ ['Séances avec conditions (Si … alors … sinon)',[['cond_recup','Récup selon l’allure','Répétitions de 1000 m : récupération courte si tu tiens l’allure, longue sinon.'],['cond_stop','Répéter jusqu’à ce que ça casse','400 m répétés jusqu’à ce que tu ne tiennes plus l’allure, avec un maximum de tours.'],['cond_fin','Allure tenue : finale rapide','Si tu as tenu l’allure marathon, tu finis par 1 km au seuil. Sinon, retour au calme prolongé.'],['cond_forme','Selon ma forme du jour','Fatigué : footing facile. Sinon : deux blocs au seuil.']]],
  ['Endurance et récupération',[['easy','Footing facile','Allure où tu peux parler. Distance d’après ton kilométrage.'],['recup','Récupération active','Très lent, pour le lendemain d’une séance dure.'],['progressif','Footing progressif','L’allure monte doucement jusqu’à l’allure marathon.'],['strides','Footing et lignes droites','Footing puis des accélérations de 20 secondes pour le geste.']]],
  ['Sorties longues',[['longue','Sortie longue','Jamais plus de 10 % au-dessus de ta plus longue sortie récente.'],['longue_fin','Longue avec fin rapide','Le dernier quart à allure marathon.']]],
  ['Seuil et allure course',[['tempo','Tempo continu','Une longue portion à l’allure seuil.'],['cruise','Seuil par kilomètre','Des kilomètres au seuil, récupération courte.'],['allure_sem','Allure semi-marathon','Blocs entre l’allure marathon et le seuil.'],['spec','Allure de ton objectif','Blocs à l’allure de ta course, adaptés à sa distance.']]],
@@ -1056,7 +1150,13 @@ const LIB=[
 function newBlock(k){
   const p=pz();
   switch(k){
-    case 'loop':return {t:'loop',label:'Boucle',n:4,blocks:[ST('Effort','m',400,p.I,5),ST('Récupération','s',60,p.Es,30)]};
+    case 'loop':return {t:'loop',label:'Boucle',mode:'n',n:4,cond:{k:'notok',v:''},blocks:[ST('Effort','m',400,p.I,5),ST('Récupération','s',60,'',30)]};
+    case 'until':return {t:'loop',label:'Boucle',mode:'until',n:10,cond:{k:'notok',v:''},blocks:[ST('Effort','m',400,p.I,5),ST('Récupération','s',90,'',30)]};
+    case 'if':return {t:'if',label:'Si',cond:{k:'ok',v:''},then:[ST('Récupération','s',60,'',30)],else:[ST('Récupération','s',150,'',30)]};
+    case 'steady2':return ST('Effort','km',1,p.M,5);
+    case 'warm2':return ST('Échauffement','min',10,p.E,20);
+    case 'cool2':return ST('Retour au calme','min',10,p.E,20);
+    case 'rep2':return RP(4,'m',400,p.I,90,5);
     case 'prog':return {t:'prog',label:'Progressif',by:'km',val:5,parts:5,pace:p.Es,pace2:p.M,tol:10};
     case 'ladder':return {t:'ladder',label:'Effort',list:'200,400,600,400,200',by:'m',pace:p.I,tol:5,rby:'s',rval:90,rpace:''};
     case 'strides':return RP(6,'s',20,p.R,60,10,'s','Ligne droite');
@@ -1084,13 +1184,32 @@ function loopChild(c,i,j){
    <label>Unité${sel(id('by'),p+'by',UNITS_WORK,c.by)}</label>
    <label>Marge (± s/km)<input id="${id('tol')}" type="number" inputmode="numeric" data-b="${p}tol" value="${c.tol}" min="2" max="60"></label></div></div>`;
 }
+const KINDS=[['steady2','Allure fixe'],['warm2','Échauffement'],['rep2','Répétitions'],['loop','Répéter (boucle)'],['until','Répéter jusqu’à…'],['if','Si … alors … sinon'],['prog','Progressif'],['ladder','Pyramide'],['strides','Lignes droites'],['hills','Côtes'],['easy','Footing facile'],['walk','Marche'],['cool2','Retour au calme']];
+const getL=path=>String(path).split('.').reduce((o,k)=>o==null?o:o[k],B);
+function condUI(cd,p,id){
+  cd=cd||{k:'ok',v:''};
+  const needs=condNeedsV(cd.k), hint=cd.k==='avg_lt'||cd.k==='avg_gt'?'5:00':cd.k==='km_ge'?'5':'20';
+  return `<div class="grid"><label>Condition${sel(id+'k',p+'k',CONDS,cd.k)}</label>${needs?`<label>Valeur<input id="${id}v" data-b="${p}v" value="${esc(cd.v)}" placeholder="${hint}" inputmode="decimal"></label>`:'<span></span>'}</div>`;
+}
+function listUI(list,key,title){
+  const lp='blocks.'+key; list=list||[];
+  return `<div style="margin-left:6px;padding-left:8px;border-left:3px solid var(--line)">${list.map((c,j)=>{
+    const ctl=`<span><button class="small" data-cu="nup" data-p="${lp}" data-j="${j}" aria-label="Monter">↑</button> <button class="small" data-cu="ndown" data-p="${lp}" data-j="${j}" aria-label="Descendre">↓</button> <button class="small" data-cu="ndel" data-p="${lp}" data-j="${j}">Supprimer</button></span>`;
+    return blockForm(c,`${key}.${j}`,ctl)}).join('')||'<p class="mute">Aucun bloc.</p>'}
+   <div class="row" style="justify-content:flex-start"><select id="ns-${lp}" aria-label="Bloc à ajouter ${esc(title)}">${KINDS.map(([k,l])=>`<option value="${k}">${l}</option>`).join('')}</select><button class="small" data-cu="nadd" data-p="${lp}">Ajouter un bloc ici</button></div></div>`;
+}
 function blockForm8(b,i,ctl){
   const p=`blocks.${i}.`, id=f=>`b-${i}-${f}`;
-  if(b.t==='loop')return `<div class="card"><div class="row"><h3>Boucle ×${esc(b.n)}</h3>${ctl}</div>
-   <label>Nombre de tours<input id="${id('n')}" type="number" inputmode="numeric" data-b="${p}n" value="${b.n}" min="1" max="30"></label>
-   ${b.blocks.map((c,j)=>loopChild(c,i,j)).join('')}
-   <div class="row" style="justify-content:flex-start"><button class="small" data-cu="cadd" data-i="${i}" data-k="effort">+ Effort</button><button class="small" data-cu="cadd" data-i="${i}" data-k="recup">+ Récupération</button></div>
-   <p class="mute">Les blocs de la boucle sont répétés dans l’ordre, à chaque tour.</p></div>`;
+  if(b.t==='loop'){const u=b.mode==='until'; return `<div class="card"><div class="row"><h3>${u?'Répéter jusqu’à…':'Répéter ×'+esc(b.n)}</h3>${ctl}</div><div class="grid">
+   <label>Mode${sel(id('mode'),p+'mode',[['n','Un nombre de fois fixe'],['until','Jusqu’à ce que…']],b.mode||'n')}</label>
+   <label>${u?'Maximum de tours':'Nombre de tours'}<input id="${id('n')}" type="number" inputmode="numeric" data-b="${p}n" value="${b.n}" min="1" max="30"></label></div>
+   ${u?`<p class="mute">Répéter les blocs ci-dessous jusqu’à ce que :</p>${condUI(b.cond,p+'cond.',id('c'))}<p class="mute">La condition est vérifiée à la fin de chaque tour. Le nombre de tours maximum évite une séance sans fin.</p>`:''}
+   ${listUI(b.blocks,i+'.blocks','Dans la boucle')}</div>`}
+  if(b.t==='if')return `<div class="card"><div class="row"><h3>Si … alors … sinon</h3>${ctl}</div>
+   <p class="mute">Si</p>${condUI(b.cond,p+'cond.',id('c'))}
+   <p class="mute">Le test juge la dernière étape terminée qui avait une allure visée (sauf pour la distance, le temps et la forme).</p>
+   <h4 style="margin:10px 0 4px">Alors</h4>${listUI(b.then,i+'.then','Alors')}
+   <h4 style="margin:10px 0 4px">Sinon (facultatif)</h4>${listUI(b.else,i+'.else','Sinon')}</div>`;
   if(b.t==='prog')return `<div class="card"><div class="row"><h3>Progressif</h3>${ctl}</div><div class="grid">
    <label>Distance ou durée totale<input id="${id('val')}" type="number" inputmode="decimal" data-b="${p}val" value="${b.val}" min="0.1" step="any"></label>
    <label>Unité${sel(id('by'),p+'by',UNITS_STEADY,b.by)}</label>
@@ -1605,7 +1724,7 @@ function vObj(){
   ${adaptCard()}
   <p class="mute">Douleur à la poitrine, malaise, maladie cardiaque, grossesse ou blessure en cours : vois un médecin avant de commencer. Cette application ne remplace ni un médecin ni un entraîneur.</p>
   <button data-act="demo">${demo?'Quitter l’exemple':'Voir un exemple'}</button>
-  <p class="mute">Version 17</p>`;
+  <p class="mute">Version 18</p>`;
 }
 
 function verdict(f){
