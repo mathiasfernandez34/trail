@@ -439,6 +439,36 @@ function applyAdapt(weeks,ad,today,paceE){
 }
 
 /* ---------- 2. Courses intermédiaires ---------- */
+/* Faisabilité d'une course intermédiaire (même méthode que l'objectif principal) et allure d'entraînement */
+function midInfo(m,races,today,curKm){
+  let f=null; try{f=E.feasibility({goalKm:m.km,curKm:curKm||20,goalDplus:0,raceDate:m.date,goalS:null},races,today)}catch(e){}
+  if(!f||!f.pred||!(f.pred.s>0))return null;
+  const tgt=m.t>0&&m.t/m.km>150&&m.t/m.km<900?m.t:null, proj=f.projected>0?f.projected:f.pred.s;
+  let status=null, need=null;
+  if(tgt){need=(f.pred.s-tgt)/f.pred.s; status=need<=0?'ready':need<=f.gain*0.7?'ok':need<=f.gain*1.2?'hard':need<=f.gain*2?'unlikely':'impossible'}
+  const capped=status==='unlikely'||status==='impossible';
+  const train=tgt?(capped?Math.round(proj*0.98):tgt):Math.round(proj);
+  return {status,need,gain:f.gain,pred:f.pred.s,projected:proj,target:tgt,train,capped};
+}
+function midVerdict(m,info){
+  if(!info)return 'Ajoute une course récente pour estimer cette course.';
+  const T=E.fmtT, pct=x=>String(Math.round(x*1000)/10).replace('.',',');
+  if(!info.target)return `Sans temps visé, le plan te prépare pour environ ${T(info.train)}, ton temps estimé à cette date.`;
+  const base=`Aujourd’hui tu vaux environ ${T(info.pred)}.`;
+  if(info.status==='ready')return `Réalisable : ${base} Le plan te prépare pour ${T(info.target)}.`;
+  if(info.status==='ok')return `Réalisable si tu suis le plan. ${base} Il te faut gagner ${pct(info.need)} % d’ici la course.`;
+  if(info.status==='hard')return `Ambitieux, mais possible. ${base} Il te faut gagner ${pct(info.need)} % en peu de temps. Le plan travaille l’allure visée.`;
+  if(info.status==='unlikely')return `Très difficile. ${base} Le gain demandé (${pct(info.need)} %) dépasse ce qui est plausible d’ici là. Le plan te prépare pour environ ${T(info.train)}.`;
+  return `Probablement impossible à cette date. ${base} Le gain demandé (${pct(info.need)} %) est trop grand. Le plan te prépare pour environ ${T(info.train)}.`;
+}
+function prepSession(s,m,name,info,paceE,tag){
+  const km=m.km, seg=km<=6?800:km<=12?1000:km<=25?2000:3000, share=tag==='spec'?0.6:tag==='build'?0.45:0.3;
+  const n=Math.min(8,Math.max(2,Math.round(km*1000*share/seg))), rec=seg<=800?75:90, pace=info.train/km;
+  const work=n*seg/1000, mins=(900+600)/60+work*pace/60+(n-1)*rec/60;
+  Object.assign(s,{type:'Q',title:tag==='spec'?`Allure de « ${name} »`:tag==='build'?`Travail d’allure pour « ${name} »`:`Dernier rappel d’allure avant « ${name} »`,
+    work:{n,m:seg,pace:Math.round(pace),rec,label:'Allure course'},km:floorH(work+4.2+(n-1)*0.2),min:Math.round(mins/5)*5||5,pace:Math.round(pace),prep:true,adapted:true,
+    detail:`${n} × ${seg} m à ${E.fmtP(pace)} /km, l’allure de « ${name} », avec ${rec} s de récupération. ${tag==='sharp'?'Séance courte et vive : tu sens l’allure sans te fatiguer.':tag==='build'?'Première séance à l’allure de la course : tu construis la base.':'Séance clé de ta préparation : tu apprends à tenir l’allure visée.'}${info.capped?' Le temps visé est hors de portée, cette allure est celle que tu peux réellement atteindre.':''}`});
+}
 function applyMid(weeks,mids,ctx){
   const warn=[]; let W=weeks.map(cloneW);
   const list=(mids||[]).filter(m=>m&&m.date&&m.km>0&&m.date<ctx.finalDate).sort((a,b)=>a.date<b.date?-1:1);
@@ -460,9 +490,17 @@ function applyMid(weeks,mids,ctx){
         }
       });
     }
-    const tgt=m.t>0&&m.t/m.km>150&&m.t/m.km<900?m.t:null, ps=tgt||(ctx.predict?ctx.predict(m.km):null), pace=ps?ps/m.km:ctx.fallbackPace;
+    const info=ctx.races?midInfo(m,ctx.races,ctx.today,ctx.curKm):null;
+    if(info){
+      const cand=W.flatMap(w=>w.sessions).filter(s=>s.type==='Q'&&!s.prep&&s.date>=ctx.today&&diff(s.date,m.date)>=4&&diff(s.date,m.date)<=21).sort((a,b)=>a.date<b.date?1:-1);
+      const dd=s=>diff(s.date,m.date), sharp=cand.find(s=>dd(s)<=9), spec=cand.find(s=>dd(s)>=10&&dd(s)<=13), build=cand.find(s=>dd(s)>=14&&dd(s)<=28);
+      if(build)prepSession(build,m,name,info,ctx.paceE,'build');
+      if(spec)prepSession(spec,m,name,info,ctx.paceE,'spec');
+      if(sharp)prepSession(sharp,m,name,info,ctx.paceE,'sharp');
+    }
+    const tgt=m.t>0&&m.t/m.km>150&&m.t/m.km<900?m.t:null, ps=tgt||(info?info.train:null)||(ctx.predict?ctx.predict(m.km):null), pace=ps?ps/m.km:ctx.fallbackPace;
     W[wi].sessions.push({date:m.date,type:'RACE',title:name,km:m.km,pace,mid:true,min:ps?Math.round(ps/60):Math.round(m.km*pace/60),
-      detail:`Course intermédiaire. Prends-la comme un test : départ prudent, et note ton résultat ensuite pour affiner ton plan.${ps?(tgt?` Temps visé : ${E.fmtT(ps)}, soit ${E.fmtP(pace)} /km.`:` Temps estimé aujourd’hui : environ ${E.fmtT(ps)}.`):''}`});
+      detail:`Course intermédiaire. Prends-la comme un test : départ prudent, et note ton résultat ensuite pour affiner ton plan.${ps?(tgt?` Temps visé : ${E.fmtT(ps)}, soit ${E.fmtP(pace)} /km.`:` Temps anticipé pour cette date : environ ${E.fmtT(ps)}.`):''}`});
     W[wi].sessions.sort((a,b)=>a.date<b.date?-1:1);
   }
   W.forEach(wkRecount);
@@ -537,7 +575,7 @@ function analyzeSplits(sp){
   return {n,avg,first,rest,pct,tooFast:pct>=0.03,k,half:hp>=0.015?'positif':hp<=-0.015?'négatif':'régulier',hp};
 }
 
-Object.assign(E,{slopeFactor,adaptation,applyAdapt,applyMid,progress,records,splitPlan,fuel,heatSlow,analyzeSplits,BUCKETS});
+Object.assign(E,{midInfo,midVerdict,slopeFactor,adaptation,applyAdapt,applyMid,progress,records,splitPlan,fuel,heatSlow,analyzeSplits,BUCKETS});
 })(typeof E!=='undefined'?E:require('./engine.js'));
 
 </script>
@@ -1350,7 +1388,7 @@ function planView(){
   }
   let warn=[];
   if((S.mid||[]).length){
-    const r=E.applyMid(base,S.mid,{today:TODAY,finalDate:pl.raceDate,paceE:pl.paces.E,fallbackPace:pl.paces.M,
+    const r=E.applyMid(base,S.mid,{today:TODAY,finalDate:pl.raceDate,paceE:pl.paces.E,fallbackPace:pl.paces.M,races:S.races,curKm:S.P.curKm,
       predict:km=>{try{const p=E.predict(S.races,TODAY,km,S.P.curKm,0);return p&&p.s>0?p.s:null}catch(e){return null}}});
     base=r.weeks; warn=r.warnings;
   }
@@ -1610,9 +1648,9 @@ function cleanSplits(u){
 /* ---------- courses intermédiaires, plan adaptatif (Objectif) ---------- */
 function midCard(){
   const ms=(S.mid||[]).slice().sort((a,b)=>a.date<b.date?-1:1);
-  return `<h2>Courses intermédiaires</h2><div class="card"><p class="mute">Une course d’entraînement avant la course finale : le plan allège les jours autour, ajoute la récupération et s’en sert comme test.</p>
-  ${ms.length?`<table>${ms.map(m=>`<tr><td>${fr(m.date,{day:'numeric',month:'short',year:'2-digit'})}</td><td>${esc(m.name)}, ${n1(m.km)} km</td><td><button class="small" data-mid="del:${m.id}" aria-label="Supprimer ${esc(m.name)}">✕</button></td></tr><tr><td colspan="3"><div class="row" style="flex-wrap:nowrap"><input id="mid-e-${m.id}" value="${m.t?showT(m.t):''}" placeholder="Temps visé h:mm:ss" aria-label="Temps visé pour ${esc(m.name)}" style="flex:1"><button class="small" data-mid="set:${m.id}">Enregistrer le temps</button></div></td></tr>`).join('')}</table>`:''}
-  <div class="grid" style="margin-top:10px"><label>Nom<input id="mid-n" placeholder="ex. 10 km de ma ville"></label>${num('mid-k','Distance (km)','','step="0.1" min="1.5" max="100"')}<label>Date<input id="mid-d" type="date" min="${TODAY}"></label><label>Temps visé (facultatif)<input id="mid-t" placeholder="h:mm:ss"></label></div><p class="mute">Sans temps visé, l’application utilise ta prévision actuelle pour cette distance.</p>
+  return `<h2>Courses intermédiaires</h2><div class="card"><p class="mute">Une course d’entraînement avant la course finale. Le plan la prépare : deux séances à l’allure visée dans les trois semaines avant, des jours allégés autour, de la récupération après. Sans temps visé, il te prépare pour le temps estimé à cette date.</p>
+  ${ms.length?`<table>${ms.map(m=>`<tr><td>${fr(m.date,{day:'numeric',month:'short',year:'2-digit'})}</td><td>${esc(m.name)}, ${n1(m.km)} km</td><td><button class="small" data-mid="del:${m.id}" aria-label="Supprimer ${esc(m.name)}">✕</button></td></tr><tr><td colspan="3"><p class="mute">${esc(E.midVerdict(m,E.midInfo(m,S.races,TODAY,S.P.curKm)))}</p></td></tr><tr><td colspan="3"><div class="row" style="flex-wrap:nowrap"><input id="mid-e-${m.id}" value="${m.t?showT(m.t):''}" placeholder="Temps visé h:mm:ss" aria-label="Temps visé pour ${esc(m.name)}" style="flex:1"><button class="small" data-mid="set:${m.id}">Enregistrer le temps</button></div></td></tr>`).join('')}</table>`:''}
+  <div class="grid" style="margin-top:10px"><label>Nom<input id="mid-n" placeholder="ex. 10 km de ma ville"></label>${num('mid-k','Distance (km)','','step="0.1" min="1.5" max="100"')}<label>Date<input id="mid-d" type="date" min="${TODAY}"></label><label>Temps visé (facultatif)<input id="mid-t" placeholder="h:mm:ss"></label></div><p class="mute">Sans temps visé, le plan te prépare pour ton temps anticipé à cette date.</p>
   <button data-mid="add">Ajouter la course</button></div>`;
 }
 function midClick(d,b){
@@ -1724,7 +1762,7 @@ function vObj(){
   ${adaptCard()}
   <p class="mute">Douleur à la poitrine, malaise, maladie cardiaque, grossesse ou blessure en cours : vois un médecin avant de commencer. Cette application ne remplace ni un médecin ni un entraîneur.</p>
   <button data-act="demo">${demo?'Quitter l’exemple':'Voir un exemple'}</button>
-  <p class="mute">Version 18</p>`;
+  <p class="mute">Version 19</p>`;
 }
 
 function verdict(f){
